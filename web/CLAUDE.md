@@ -1,6 +1,6 @@
 # web/ — iPhone PWA 프론트엔드 규칙
 
-`web/index.html`은 단일 파일 앱이다: UI + 인벤토리 DB(localStorage) + 영수증 흐름 + 레시피 매칭. HSMM 예측 엔진은 `model/hsmm-engine.js`(배포 시 이 디렉토리로 복사됨, `window.NuvoriModel`)에서, API 호출은 `packages/api-client/api-client.js`(`window.NuvoriAPI`)에서 로드한다.
+`web/index.html`은 얇은 UI 바인딩 앱이다. 데이터 저장은 `packages/store/inventory-store.js`(`window.NuvoriStore`), 영수증 파싱·커밋/리버트 트랜잭션은 `packages/receipt-service/receipt-service.js`(`window.NuvoriReceiptService`), HSMM 예측 파사드는 `model/hsmm-engine.js`(`window.NuvoriModel`), API 호출은 `packages/api-client/api-client.js`(`window.NuvoriAPI`)에서 로드한다(배포 시 `netlify.toml`이 이 디렉토리로 복사).
 
 ## 0. 디자인 기준 (Single Source of Truth)
 

@@ -376,12 +376,31 @@
       padding: 7px 9px;
     }
     .review-item-row .price-input {
-      width: 88px;
+      width: 82px;
       font-size: 16px;
       padding: 7px 8px;
     }
-    .review-item-row .cycle-input {
+    .review-item-row .qty-input {
+      width: 60px;
+      font-size: 16px;
+      padding: 7px 6px;
+    }
+    .review-item-row .size-input {
+      width: 70px;
+      font-size: 16px;
+      padding: 7px 6px;
+    }
+    .review-item-row .unit-select {
       width: 78px;
+      font-size: 16px;
+      padding: 7px 6px;
+      border-radius: var(--radius-xs, 8px);
+      border: 1px solid var(--border);
+      background: var(--card-bg, var(--background));
+      color: var(--text);
+    }
+    .review-item-row .cycle-input {
+      width: 72px;
       font-size: 16px;
       padding: 7px 8px;
     }
@@ -1436,10 +1455,12 @@
 
   </div>
 
-  <!-- 공유 모듈: model/hsmm-engine.js 와 packages/api-client/api-client.js 가
+  <!-- 공유 모듈: model/hsmm-engine.js, packages/{api-client,store,receipt-service} 가
        배포 시 web/ 디렉토리로 복사됨 (netlify.toml의 build command 참조) -->
   <script src="hsmm-engine.js"></script>
   <script src="api-client.js"></script>
+  <script src="inventory-store.js"></script>
+  <script src="receipt-service.js"></script>
   <!-- 계정 연동: supabase-js (CDN, 공개 키만 사용) + web/auth.js -->
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.2/dist/umd/supabase.min.js"></script>
   <script src="auth.js"></script>
@@ -1485,38 +1506,12 @@
       };
 
       function inferThumbKey(name) {
-        var s = String(name || "").toLowerCase();
-        if (s.indexOf("계란") !== -1 || s.indexOf("달걀") !== -1 || s.indexOf("egg") !== -1) return "eggs";
-        if (s.indexOf("시금치") !== -1 || s.indexOf("배추") !== -1 || s.indexOf("김치") !== -1 || s.indexOf("상추") !== -1 || s.indexOf("양배추") !== -1) return "spinach";
-        if (s.indexOf("우유") !== -1 || s.indexOf("milk") !== -1) return "milk";
-        if (s.indexOf("간장") !== -1 || s.indexOf("소스") !== -1 || s.indexOf("식초") !== -1) return "soy_sauce";
-        if (s.indexOf("두부") !== -1 || s.indexOf("버터") !== -1) return "tofu";
-        if (s.indexOf("라면") !== -1 || s.indexOf("국수") !== -1 || s.indexOf("우동") !== -1) return "ramen";
-        if (s.indexOf("파스타") !== -1 || s.indexOf("스파게티") !== -1) return "pasta";
-        if (s.indexOf("올리브") !== -1 || s.indexOf("식용유") !== -1 || s.indexOf("참기름") !== -1) return "olive_oil";
-        if (s.indexOf("연어") !== -1 || s.indexOf("생선") !== -1 || s.indexOf("회") !== -1 || s.indexOf("고등어") !== -1) return "salmon";
-        if (s.indexOf("아보카도") !== -1) return "avocado";
-        if (s.indexOf("삼겹살") !== -1 || s.indexOf("소고기") !== -1 || s.indexOf("돼지") !== -1 || s.indexOf("닭") !== -1 || s.indexOf("고기") !== -1) return "pork_belly";
-        if (s.indexOf("대파") !== -1 || s.indexOf("양파") !== -1 || s.indexOf("파") !== -1) return "green_onion";
-        if (s.indexOf("사과") !== -1 || s.indexOf("토마토") !== -1 || s.indexOf("딸기") !== -1) return "apple";
-        if (s.indexOf("바나나") !== -1 || s.indexOf("레몬") !== -1) return "banana";
-        if (s.indexOf("빵") !== -1 || s.indexOf("베이글") !== -1 || s.indexOf("식빵") !== -1) return "bread";
-        if (s.indexOf("치즈") !== -1) return "cheese";
-        if (s.indexOf("커피") !== -1 || s.indexOf("원두") !== -1 || s.indexOf("차") !== -1) return "coffee";
-        if (s.indexOf("마늘") !== -1) return "garlic";
-        if (s.indexOf("감자") !== -1 || s.indexOf("고구마") !== -1) return "potato";
-        if (s.indexOf("물") !== -1 || s.indexOf("생수") !== -1 || s.indexOf("탄산수") !== -1) return "water";
-        return "default_item";
+        return window.NuvoriStore.inferThumbKey(name);
       }
 
       // 계약(inventory-state) 필수 필드 보조: boughtDay(상대일)로부터 절대일 역산
       function isoFromDaysAgo(daysAgo) {
-        var d = new Date();
-        d.setDate(d.getDate() - Math.max(0, daysAgo));
-        var yyyy = d.getFullYear();
-        var mm = String(d.getMonth() + 1).padStart(2, "0");
-        var dd = String(d.getDate()).padStart(2, "0");
-        return yyyy + "-" + mm + "-" + dd;
+        return window.NuvoriModel.addDaysToIso(getTodayIso(), -Math.max(0, Math.round(Number(daysAgo) || 0)));
       }
 
       function getTodayIso() {
@@ -1528,39 +1523,11 @@
       }
 
       function daysBetweenIso(purchaseDateIso, todayIso) {
-        var t1 = Date.parse(purchaseDateIso);
-        var t2 = Date.parse(todayIso || getTodayIso());
-        if (isNaN(t1) || isNaN(t2)) return 0;
-        return Math.max(0, Math.round((t2 - t1) / (1000 * 60 * 60 * 24)));
+        return Math.max(0, window.NuvoriModel.daysBetweenIso(purchaseDateIso, todayIso || getTodayIso()));
       }
 
       function deepClone(obj) {
         return JSON.parse(JSON.stringify(obj));
-      }
-
-      // 예전 버전이 첫 실행 때 넣던 데모 품목/영수증. 새 사용자는 빈 상태로 시작하고,
-      // 이미 저장된 상태에 남아 있는 데모 데이터는 아래 stripLegacyDemoData()가 지운다.
-      // (id·이름·구매일이 모두 같을 때만 데모로 판단 — 사용자가 직접 넣은 품목은 건드리지 않음)
-      var LEGACY_DEMO_ITEMS = [
-        "eggs|유기농 계란 (12구)|2026-11-02",
-        "spinach|베이비 시금치|2026-11-06",
-        "milk|우유 (1.89L)|2026-11-04",
-        "soy_sauce|양조간장|2026-09-17",
-        "tofu|찌개용 두부|2026-11-10",
-        "ramen|신라면 (5봉지)|2026-11-08",
-        "pasta|스파게티 파스타면|2026-11-05",
-        "olive_oil|엑스트라버진 올리브유|2026-11-01"
-      ];
-      var LEGACY_DEMO_RECEIPT_IDS = ["rcpt_init_1", "rcpt_init_2"];
-
-      function stripLegacyDemoData(items, receipts) {
-        var cleanItems = items.filter(function(it) {
-          return !(it && LEGACY_DEMO_ITEMS.indexOf(it.id + "|" + it.name + "|" + it.lastPurchaseDate) !== -1);
-        });
-        var cleanReceipts = receipts.filter(function(r) {
-          return !(r && LEGACY_DEMO_RECEIPT_IDS.indexOf(r.id) !== -1);
-        });
-        return { items: cleanItems, receipts: cleanReceipts };
       }
 
       var CHAT_QUICK_PROMPTS = [
@@ -1653,166 +1620,33 @@
         return true;
       }
 
-      var STORAGE_KEY = "nuvori_poc_state_v2";
+      // ====================================================================
+      // 저장소 계층 위임: packages/store/inventory-store.js (window.NuvoriStore)
+      // - 비로그인/오프라인/0003 미적용 시 LocalStorageAdapter
+      // - 로그인 + 0003 적용 시 SupabaseAdapter 자동 전환
+      // ====================================================================
+      var inventoryStore = window.NuvoriStore.createStore();
 
       function loadInitialState() {
-        try {
-          var raw = window.localStorage && window.localStorage.getItem(STORAGE_KEY);
-          if (raw) {
-            var parsed = JSON.parse(raw);
-            if (parsed && Array.isArray(parsed.items)) {
-              var persistedSubMode = parsed.subMode;
-              var validSubModes = ["inventory", "buy", "receipt", "chat"];
-              var persistedDayOffset = typeof parsed.dayOffset === "number" ? parsed.dayOffset : 0;
-              // 계약 마이그레이션 (inventory-state v2): lastPurchaseDate는 필수.
-              // 레거시 데이터에 누락되면 boughtDay 역산으로 보정한다.
-              for (var mi = 0; mi < parsed.items.length; mi++) {
-                var legacy = parsed.items[mi];
-                if (legacy && (!legacy.lastPurchaseDate || typeof legacy.lastPurchaseDate !== "string")) {
-                  legacy.lastPurchaseDate = isoFromDaysAgo(
-                    Math.max(0, persistedDayOffset - (typeof legacy.boughtDay === "number" ? legacy.boughtDay : persistedDayOffset))
-                  );
-                }
-              }
-              var cleaned = stripLegacyDemoData(parsed.items, Array.isArray(parsed.receipts) ? parsed.receipts : []);
-              return {
-                activeTab: "home",
-                subMode: validSubModes.indexOf(persistedSubMode) !== -1 ? persistedSubMode : "inventory",
-                recipeMode: parsed.recipeMode === "chat" ? "chat" : "list",
-                dayOffset: typeof parsed.dayOffset === "number" ? parsed.dayOffset : 0,
-                items: cleaned.items,
-                receipts: cleaned.receipts,
-                pendingReceipt: null
-              };
-            }
-          }
-        } catch (e) {}
+        var prefs = inventoryStore.loadUiPrefs();
+        var domain = inventoryStore.loadLocalDomainState(prefs.dayOffset, getTodayIso());
         return {
           activeTab: "home",       // "home" | "inventory" | "recipe"
-          subMode: "inventory",    // "inventory" | "buy" | "receipt" | "chat"
-          recipeMode: "list",      // "list" | "chat"
-          dayOffset: 0,
-          items: [],               // 새 사용자는 빈 상태로 시작 (데모 품목 없음)
-          receipts: [],
+          subMode: prefs.subMode,  // "inventory" | "buy" | "receipt" | "chat"
+          recipeMode: prefs.recipeMode, // "list" | "chat"
+          dayOffset: prefs.dayOffset,
+          items: domain.items,
+          receipts: domain.receipts,
           pendingReceipt: null     // Staged receipt waiting for user review/edit before DB commit
         };
       }
 
-      // ====================================================================
-      // 저장 전 상태 정규화 — contracts/inventory-state.schema.json 의
-      // 필수 필드(id, name, price, cycleDays, boughtDay, lastPurchaseDate)가
-      // 누락·파손된 항목은 보정하고, 복구 불가능한 항목은 저장에서 제외한다.
-      // 레거시 오염 데이터가 localStorage 로 다시 쓰이는 것을 막는 게 목적.
-      // ====================================================================
-      var ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-
-      function normalizeItemForSave(item, index) {
-        if (!item || typeof item !== "object") return null;
-        var name = typeof item.name === "string" ? item.name.trim() : "";
-        if (!name) return null; // 품목명 없음 → 복구 불가, 제외
-
-        var price = Number(item.price);
-        var cycleDays = Number(item.cycleDays);
-        var boughtDay = Number(item.boughtDay);
-        var lastPurchaseDate = (
-          typeof item.lastPurchaseDate === "string" && ISO_DATE_RE.test(item.lastPurchaseDate)
-        ) ? item.lastPurchaseDate : null;
-
-        // 상대일(boughtDay)과 절대일(lastPurchaseDate) 중 하나만 살아 있어도 나머지를 역산 보정
-        if (!lastPurchaseDate && !isNaN(boughtDay)) {
-          lastPurchaseDate = isoFromDaysAgo(Math.max(0, state.dayOffset - boughtDay));
-        }
-        if (isNaN(boughtDay) && lastPurchaseDate) {
-          boughtDay = state.dayOffset - daysBetweenIso(lastPurchaseDate, getTodayIso());
-        }
-        if (!lastPurchaseDate) lastPurchaseDate = getTodayIso();
-        if (isNaN(boughtDay)) boughtDay = state.dayOffset;
-
-        return {
-          id: (typeof item.id === "string" && item.id) ? item.id : ("item_" + Date.now() + "_" + index),
-          thumbKey: (typeof item.thumbKey === "string" && item.thumbKey) ? item.thumbKey : inferThumbKey(name),
-          name: name,
-          price: (!isNaN(price) && price >= 0) ? price : 0,
-          lastStore: (typeof item.lastStore === "string" && item.lastStore) ? item.lastStore : "",
-          lastPurchaseDate: lastPurchaseDate,
-          cycleDays: (!isNaN(cycleDays) && cycleDays >= 1) ? Math.round(cycleDays) : inferCycleDaysByName(name),
-          boughtDay: Math.round(boughtDay),
-          manualNeedToBuy: Boolean(item.manualNeedToBuy),
-          isManuallyAdded: Boolean(item.isManuallyAdded),
-          checkedForOrder: item.checkedForOrder !== false
-        };
-      }
-
-      function normalizeReceiptForSave(receipt, index) {
-        if (!receipt || typeof receipt !== "object" || !Array.isArray(receipt.items)) return null;
-        var storeName = typeof receipt.storeName === "string" ? receipt.storeName.trim() : "";
-        var purchaseDate = (
-          typeof receipt.purchaseDate === "string" && ISO_DATE_RE.test(receipt.purchaseDate)
-        ) ? receipt.purchaseDate : null;
-        if (!storeName || !purchaseDate) return null;
-
-        var cleanedItems = [];
-        for (var i = 0; i < receipt.items.length; i++) {
-          var it = receipt.items[i];
-          if (!it || typeof it !== "object" || typeof it.name !== "string" || !it.name.trim()) continue;
-          var p = Number(it.price);
-          var c = Number(it.cycleDays);
-          cleanedItems.push({
-            id: (typeof it.id === "string") ? it.id : "",
-            name: it.name.trim(),
-            price: (!isNaN(p) && p >= 0) ? p : 0,
-            cycleDays: (!isNaN(c) && c >= 1) ? Math.round(c) : inferCycleDaysByName(it.name)
-          });
-        }
-        if (cleanedItems.length === 0) return null;
-
-        // prevItemMap(되돌리기 스냅샷)도 동일 스키마로 정규화 — 파손 엔트리는 제외
-        var prevMap = {};
-        if (receipt.prevItemMap && typeof receipt.prevItemMap === "object") {
-          for (var key in receipt.prevItemMap) {
-            var normPrev = normalizeItemForSave(receipt.prevItemMap[key], index);
-            if (normPrev) prevMap[key] = normPrev;
-          }
-        }
-
-        return {
-          id: (typeof receipt.id === "string" && receipt.id) ? receipt.id : ("rcpt_" + Date.now() + "_" + index),
-          storeName: storeName,
-          purchaseDate: purchaseDate,
-          addedItemIds: Array.isArray(receipt.addedItemIds)
-            ? receipt.addedItemIds.filter(function(x) { return typeof x === "string"; })
-            : [],
-          prevItemMap: prevMap,
-          items: cleanedItems
-        };
-      }
-
       function saveState() {
-        try {
-          if (window.localStorage) {
-            var safeItems = [];
-            if (Array.isArray(state.items)) {
-              for (var i = 0; i < state.items.length; i++) {
-                var normItem = normalizeItemForSave(state.items[i], i);
-                if (normItem) safeItems.push(normItem);
-              }
-            }
-            var safeReceipts = [];
-            if (Array.isArray(state.receipts)) {
-              for (var r = 0; r < state.receipts.length; r++) {
-                var normRcpt = normalizeReceiptForSave(state.receipts[r], r);
-                if (normRcpt) safeReceipts.push(normRcpt);
-              }
-            }
-            window.localStorage.setItem(STORAGE_KEY, JSON.stringify({
-              subMode: state.subMode,
-              recipeMode: state.recipeMode,
-              dayOffset: state.dayOffset,
-              items: safeItems,
-              receipts: safeReceipts
-            }));
-          }
-        } catch (e) {}
+        inventoryStore.saveSync(
+          { items: state.items, receipts: state.receipts },
+          { subMode: state.subMode, recipeMode: state.recipeMode, dayOffset: state.dayOffset },
+          getTodayIso()
+        );
       }
 
       var state = loadInitialState();
@@ -1825,18 +1659,20 @@
       }
 
       function formatDaysAgo(item, elapsed) {
-        if (item.isManuallyAdded) return "직접 추가됨";
-        if (elapsed <= 0) return "오늘 구매";
-        return "산 지 " + elapsed + "일 됨";
+        var pkgBadge = window.NuvoriModel.formatPackageBadge(item);
+        var base = item.isManuallyAdded ? "직접 추가됨" : (elapsed <= 0 ? "오늘 구매" : ("산 지 " + elapsed + "일 됨"));
+        return pkgBadge ? (base + " · " + pkgBadge) : base;
       }
 
       // ====================================================================
-      // 3-State Hierarchical HSMM + Asymmetric Bayesian Decision Engine
+      // 3-State Hierarchical HSMM + Quantity/Size Prediction Facade 위임
+      // (model/hsmm-engine.js — UI 변경과 무관하게 순수 예측만 제공)
       // ====================================================================
-      // 3-State HSMM 엔진은 model/hsmm-engine.js (window.NuvoriModel)에서 로드됨.
-      // inferCycleDaysByName / computeHsmmBelief 호출부는 그대로 전역 참조를 사용한다.
       function evaluateItem(item) {
-        return NuvoriModel.evaluateItemForOffset(item, state.dayOffset);
+        return window.NuvoriModel.evaluateItemAtDate(item, {
+          dayOffset: state.dayOffset,
+          todayIso: getTodayIso()
+        });
       }
 
       function el(tag, className, text) {
@@ -1872,54 +1708,20 @@
         return card;
       }
 
-      // 인벤토리 요약: savedMoney = ✅ 안 사도 된다 품목 가격 합 (renderMainView 와 홈 화면이 공유)
+      // 인벤토리 요약: model/hsmm-engine.js 의 predictInventory 파사드로 단일화
       function computeInventorySummary() {
-        var entries = [];
-        var shortEntries = [];
-        var okEntries = [];
-        var savedMoney = 0.0;
-        for (var i = 0; i < state.items.length; i++) {
-          var item = state.items[i];
-          var entry = { item: item, ev: evaluateItem(item) };
-          entries.push(entry);
-          if (entry.ev.isShort) {
-            shortEntries.push(entry);
-          } else {
-            okEntries.push(entry);
-            savedMoney += Number(item.price) || 0;
-          }
-        }
-        // 부족 품목은 소비주기 대비 경과가 큰 순(가장 급한 것 먼저)
-        shortEntries.sort(function(a, b) {
-          return (b.ev.elapsed / Math.max(1, b.item.cycleDays)) - (a.ev.elapsed / Math.max(1, a.item.cycleDays));
+        return window.NuvoriModel.predictInventory(state.items, state.receipts, {
+          dayOffset: state.dayOffset,
+          todayIso: getTodayIso()
         });
-        return { entries: entries, shortEntries: shortEntries, okEntries: okEntries, savedMoney: savedMoney };
       }
 
-      // HSMM belief → 3단계 (퍼센트 대신 단계로만 표시: web/CLAUDE.md §1.1 예외 규칙)
       function getHsmmStage(belief) {
-        var b = belief || {};
-        var s2 = Number(b.pSurplus) || 0, s1 = Number(b.pNormal) || 0, s0 = Number(b.pDepleted) || 0;
-        if (s2 >= s1 && s2 >= s0) return { level: 3, label: "여유" };
-        if (s1 >= s0) return { level: 2, label: "보통" };
-        return { level: 1, label: "거의 다 씀" };
+        return window.NuvoriModel.getHsmmStage(belief);
       }
 
       function countReceiptsForItem(item) {
-        var list = Array.isArray(state.receipts) ? state.receipts : [];
-        var n = 0;
-        for (var i = 0; i < list.length; i++) {
-          var r = list[i];
-          var hit = (Array.isArray(r.addedItemIds) && r.addedItemIds.indexOf(item.id) !== -1) ||
-            (r.prevItemMap && r.prevItemMap[item.id]);
-          if (!hit && Array.isArray(r.items)) {
-            for (var j = 0; j < r.items.length; j++) {
-              if (r.items[j] && r.items[j].name === item.name) { hit = true; break; }
-            }
-          }
-          if (hit) n++;
-        }
-        return n;
+        return window.NuvoriModel.countReceiptsForItem(item, state.receipts);
       }
 
       function showToast(msg) {
@@ -1931,234 +1733,47 @@
         }, 4000);
       }
 
-      function isNonGroceryNoise(name) {
-        var s = String(name || "").toLowerCase().trim();
-        if (!s) return true;
-        var noiseKeywords = [
-          "tax", "subtotal", "sub-total", "total", "change", "cash", "credit", "visa", "mastercard",
-          "bag fee", "paper bag", "plastic bag", "crv", "bottle deposit", "deposit", "coupon", "discount",
-          "member savings", "tip", "gratuity", "봉투", "쇼핑백", "종량제", "부가세", "합계", "소계", "할인", "보증금"
-        ];
-        for (var i = 0; i < noiseKeywords.length; i++) {
-          if (s === noiseKeywords[i] || s.indexOf(noiseKeywords[i]) !== -1) {
-            return true;
-          }
-        }
-        return false;
-      }
-
       // ====================================================================
-      // 1. 영수증 등록 전 확인/수정 (Stage -> Review/Edit -> Commit)
-      // 2. 등록된 영수증 되돌리기(Revert/삭제) 및 재수정(Re-edit)
+      // 영수증 스테이징 · 확정 · 되돌리기 (packages/receipt-service 위임)
       // ====================================================================
       function openReceiptReviewEditor(draftReceipt) {
-        var todayIso = getTodayIso();
-        var rawItems = Array.isArray(draftReceipt.items) ? draftReceipt.items : [];
-        var cleaned = [];
-        for (var i = 0; i < rawItems.length; i++) {
-          var it = rawItems[i];
-          if (it && it.name && !isNonGroceryNoise(it.name)) {
-            cleaned.push({
-              id: it.id || "",
-              name: String(it.name).trim(),
-              price: Number(it.price) > 0 ? Number(it.price) : 4.50,
-              cycleDays: Number(it.cycleDays) > 0 ? Number(it.cycleDays) : inferCycleDaysByName(it.name)
-            });
-          }
-        }
-        if (cleaned.length === 0) {
-          cleaned.push({ id: "", name: "", price: 4.50, cycleDays: 7 });
-        }
-
-        state.pendingReceipt = {
-          editingReceiptId: draftReceipt.editingReceiptId || null,
-          storeName: draftReceipt.storeName || "마트",
-          purchaseDate: draftReceipt.purchaseDate || todayIso,
-          note: draftReceipt.note || "",
-          needsApiKeyRetry: Boolean(draftReceipt.needsApiKeyRetry),
-          items: cleaned
-        };
+        state.pendingReceipt = window.NuvoriReceiptService.createDraftFromOcr(draftReceipt, getTodayIso());
         state.activeTab = "inventory";
         state.subMode = "receipt";
         renderAll();
       }
 
       function revertReceiptFromDB(receiptId, silent) {
-        if (!Array.isArray(state.receipts)) return false;
-        var targetIdx = -1;
-        var targetReceipt = null;
-        for (var i = 0; i < state.receipts.length; i++) {
-          if (state.receipts[i].id === receiptId) {
-            targetIdx = i;
-            targetReceipt = state.receipts[i];
-            break;
-          }
-        }
-        if (!targetReceipt) return false;
-
-        var addedIds = Array.isArray(targetReceipt.addedItemIds) ? targetReceipt.addedItemIds : [];
-        var prevMap = targetReceipt.prevItemMap || {};
-        var receiptItemNames = (targetReceipt.items || []).map(function(it) { return it.name; });
-
-        var nextItems = [];
-        for (var j = 0; j < state.items.length; j++) {
-          var item = state.items[j];
-          // 1) If this item was newly added by this receipt, remove it on revert
-          if (addedIds.indexOf(item.id) !== -1) {
-            continue;
-          }
-          // 2) If this item existed before and was updated by this receipt, restore its previous state
-          if (prevMap[item.id]) {
-            nextItems.push(deepClone(prevMap[item.id]));
-            continue;
-          }
-          // 3) Fallback for legacy receipts without addedItemIds: match by item name & purchase date
-          if (
-            addedIds.length === 0 &&
-            Object.keys(prevMap).length === 0 &&
-            receiptItemNames.indexOf(item.name) !== -1 &&
-            (!item.lastPurchaseDate || item.lastPurchaseDate === targetReceipt.purchaseDate)
-          ) {
-            continue;
-          }
-          nextItems.push(item);
-        }
-
-        state.items = nextItems;
-        state.receipts.splice(targetIdx, 1);
-
+        var res = window.NuvoriReceiptService.revertReceiptFromDomainState(
+          { items: state.items, receipts: state.receipts },
+          receiptId
+        );
+        if (!res.ok) return false;
+        state.items = res.nextState.items;
+        state.receipts = res.nextState.receipts;
         if (!silent) {
-          showToast("↩️ [" + targetReceipt.storeName + " · " + targetReceipt.purchaseDate + "] 영수증이 삭제(Revert)되어 인벤토리에서 되돌려졌습니다.");
+          showToast("↩️ [" + res.revertedReceipt.storeName + " · " + res.revertedReceipt.purchaseDate + "] 영수증이 삭제(Revert)되어 인벤토리에서 되돌려졌습니다.");
           renderAll();
         }
         return true;
       }
 
       function commitStagedReceiptToDB() {
-        var pending = state.pendingReceipt;
-        if (!pending) return;
-
-        var storeName = String(pending.storeName || "마트").trim() || "마트";
-        var todayIso = getTodayIso();
-        var purchaseDate = String(pending.purchaseDate || todayIso).trim() || todayIso;
-        var daysAgo = daysBetweenIso(purchaseDate, todayIso);
-        var computedBoughtDay = state.dayOffset - daysAgo;
-
-        var validItems = [];
-        for (var k = 0; k < pending.items.length; k++) {
-          var cand = pending.items[k];
-          var trimmedName = String(cand.name || "").trim();
-          var parsedPrice = Number(cand.price);
-          var parsedCycle = Number(cand.cycleDays);
-          if (trimmedName && !isNonGroceryNoise(trimmedName)) {
-            validItems.push({
-              id: cand.id || "",
-              name: trimmedName,
-              price: (!isNaN(parsedPrice) && parsedPrice > 0) ? parsedPrice : 4.50,
-              cycleDays: (!isNaN(parsedCycle) && parsedCycle >= 1) ? Math.round(parsedCycle) : inferCycleDaysByName(trimmedName)
-            });
-          }
-        }
-
-        if (validItems.length === 0) {
-          showToast("⚠️ 최소 1개 이상의 유효한 식료품 품목명을 입력해 주세요.");
+        var res = window.NuvoriReceiptService.commitDraftToDomainState(
+          { items: state.items, receipts: state.receipts },
+          state.pendingReceipt,
+          { todayIso: getTodayIso(), dayOffset: state.dayOffset }
+        );
+        if (!res.ok) {
+          if (res.message) showToast(res.message);
           return;
         }
-
-        // Duplicate guard: same store + same purchase date already in DB (skip when editing that receipt)
-        var isEditingExisting = Boolean(pending.editingReceiptId);
-        if (!isEditingExisting && Array.isArray(state.receipts)) {
-          for (var d = 0; d < state.receipts.length; d++) {
-            var existing = state.receipts[d];
-            if (
-              existing &&
-              String(existing.storeName) === storeName &&
-              String(existing.purchaseDate) === purchaseDate
-            ) {
-              showToast(
-                "⚠️ [" + storeName + " · " + purchaseDate + "] 영수증이 이미 등록되어 있습니다. 저장된 내역에서 '✏️ 수정'을 이용해 주세요."
-              );
-              return;
-            }
-          }
-        }
-
-        // If editing an existing receipt, revert its previous effect first
-        var wasEditing = Boolean(pending.editingReceiptId);
-        if (wasEditing) {
-          revertReceiptFromDB(pending.editingReceiptId, true);
-        }
-
-        var addedItemIds = [];
-        var prevItemMap = {};
-
-        for (var i = 0; i < validItems.length; i++) {
-          var n = validItems[i];
-          var found = null;
-          for (var j = 0; j < state.items.length; j++) {
-            if ((n.id && state.items[j].id === n.id) || state.items[j].name === n.name) {
-              found = state.items[j];
-              break;
-            }
-          }
-
-          if (found) {
-            if (!prevItemMap[found.id]) {
-              prevItemMap[found.id] = deepClone(found);
-            }
-            var interval = Math.abs(computedBoughtDay - found.boughtDay);
-            if (n.cycleDays && n.cycleDays > 0) {
-              found.cycleDays = n.cycleDays;
-            } else {
-              // Empirical Bayes 주기 갱신은 모델 영역의 정규 구현 사용 (가드 포함)
-              found.cycleDays = NuvoriModel.updateCycleDays(found.cycleDays, interval);
-            }
-            found.boughtDay = computedBoughtDay;
-            found.price = n.price;
-            found.lastStore = storeName;
-            found.lastPurchaseDate = purchaseDate;
-            found.manualNeedToBuy = false;
-            found.isManuallyAdded = false;
-            found.checkedForOrder = true;
-          } else {
-            var newId = n.id || ("custom_" + Date.now() + "_" + i);
-            addedItemIds.push(newId);
-            state.items.unshift({
-              id: newId,
-              thumbKey: inferThumbKey(n.name),
-              name: n.name,
-              price: n.price,
-              lastStore: storeName,
-              lastPurchaseDate: purchaseDate,
-              cycleDays: n.cycleDays || inferCycleDaysByName(n.name),
-              boughtDay: computedBoughtDay,
-              manualNeedToBuy: false,
-              isManuallyAdded: false,
-              checkedForOrder: true
-            });
-          }
-        }
-
-        if (!Array.isArray(state.receipts)) state.receipts = [];
-        state.receipts.unshift({
-          id: pending.editingReceiptId || ("rcpt_" + Date.now()),
-          storeName: storeName,
-          purchaseDate: purchaseDate,
-          addedItemIds: addedItemIds,
-          prevItemMap: prevItemMap,
-          items: validItems.map(function(it) {
-            return { id: it.id, name: it.name, price: it.price, cycleDays: it.cycleDays };
-          })
-        });
-
+        state.items = res.nextState.items;
+        state.receipts = res.nextState.receipts;
         state.pendingReceipt = null;
         state.activeTab = "inventory";
         state.subMode = "inventory";
-        showToast(
-          wasEditing
-            ? ("✓ [" + storeName + " · " + purchaseDate + "] 영수증 수정사항이 인벤토리 DB에 반영되었습니다!")
-            : ("✓ [" + storeName + " · " + purchaseDate + "] " + validItems.length + "개 품목 확인 및 DB 등록 완료!")
-        );
+        showToast(res.message);
         renderAll();
       }
 
@@ -2250,11 +1865,25 @@
         box.appendChild(metaRow);
 
         // Column header labels
-        var colHeader = el("div", "review-field-label", "품목명  |  가격($)  |  예상 소비주기(일)  |  삭제");
+        var colHeader = el("div", "review-field-label", "품목명  |  수량  |  용량 · 단위  |  가격($)  |  소비주기(일)  |  삭제");
         box.appendChild(colHeader);
 
         // Editable item rows
         var rowsWrap = el("div", "item-list");
+        var unitOptions = [
+          { value: "", label: "단위" },
+          { value: "oz", label: "oz" },
+          { value: "lb", label: "lb" },
+          { value: "g", label: "g" },
+          { value: "kg", label: "kg" },
+          { value: "ml", label: "ml" },
+          { value: "l", label: "L" },
+          { value: "fl_oz", label: "fl oz" },
+          { value: "gal", label: "gal" },
+          { value: "ea", label: "개" },
+          { value: "pack", label: "팩" },
+          { value: "bunch", label: "단" }
+        ];
         for (var i = 0; i < pending.items.length; i++) {
           (function(idx) {
             var it = pending.items[idx];
@@ -2268,6 +1897,49 @@
               it.name = nameIn.value;
             });
             row.appendChild(nameIn);
+
+            var qtyIn = document.createElement("input");
+            qtyIn.type = "number";
+            qtyIn.className = "qty-input";
+            qtyIn.min = "1";
+            qtyIn.step = "1";
+            qtyIn.title = "구매 수량(개/팩)";
+            qtyIn.placeholder = "수량";
+            qtyIn.value = it.quantity || 1;
+            qtyIn.addEventListener("input", function() {
+              var q = parseInt(qtyIn.value, 10);
+              it.quantity = (q && q >= 1) ? q : 1;
+            });
+            row.appendChild(qtyIn);
+
+            var sizeIn = document.createElement("input");
+            sizeIn.type = "number";
+            sizeIn.className = "size-input";
+            sizeIn.min = "0";
+            sizeIn.step = "any";
+            sizeIn.title = "개당 용량/중량";
+            sizeIn.placeholder = "용량";
+            sizeIn.value = (it.sizeValue !== null && it.sizeValue !== undefined) ? it.sizeValue : "";
+            sizeIn.addEventListener("input", function() {
+              var v = parseFloat(sizeIn.value);
+              it.sizeValue = (!isNaN(v) && v > 0) ? v : null;
+            });
+            row.appendChild(sizeIn);
+
+            var unitSel = document.createElement("select");
+            unitSel.className = "unit-select";
+            unitSel.title = "용량 단위";
+            for (var u = 0; u < unitOptions.length; u++) {
+              var opt = document.createElement("option");
+              opt.value = unitOptions[u].value;
+              opt.textContent = unitOptions[u].label;
+              unitSel.appendChild(opt);
+            }
+            unitSel.value = it.sizeUnit || "";
+            unitSel.addEventListener("change", function() {
+              it.sizeUnit = unitSel.value || null;
+            });
+            row.appendChild(unitSel);
 
             var priceIn = document.createElement("input");
             priceIn.type = "number";
@@ -2290,6 +1962,7 @@
             cycleIn.value = it.cycleDays || 7;
             cycleIn.addEventListener("input", function() {
               it.cycleDays = parseInt(cycleIn.value, 10) || 7;
+              it.cycleDaysManual = true;
             });
             row.appendChild(cycleIn);
 
@@ -2314,7 +1987,7 @@
         var addRowBtn = el("button", "btn-sm", "+ 품목 행 추가");
         addRowBtn.type = "button";
         addRowBtn.addEventListener("click", function() {
-          pending.items.push({ id: "", name: "", price: 4.50, cycleDays: 7 });
+          pending.items.push({ id: "", name: "", price: 4.50, quantity: 1, sizeValue: null, sizeUnit: null, cycleDays: 7, cycleDaysManual: false });
           renderReceiptReviewEditor();
         });
         actionRow.appendChild(addRowBtn);
@@ -2517,7 +2190,8 @@
             var card = el("div", "item-card");
             var info = el("div", "item-info");
             var itemSummary = (r.items || []).map(function(it) {
-              return it.name + "($" + Number(it.price || 0).toFixed(2) + ")";
+              var badge = window.NuvoriModel.formatPackageBadge(it);
+              return it.name + (badge ? (" " + badge) : "") + "($" + Number(it.price || 0).toFixed(2) + ")";
             }).join(", ");
             var sum = (r.items || []).reduce(function(acc, it) {
               return acc + Number(it.price || 0);
@@ -2641,7 +2315,7 @@
           var found = findInventoryItemForIngredient(ings[i]);
           if (!found) continue;
           var ev = evaluateItem(found);
-          if (ev.isShort || ev.elapsed >= Math.max(1, found.cycleDays) * 0.5) return true;
+          if (ev.isShort || ev.elapsed >= Math.max(1, ev.effectiveCycleDays || found.cycleDays) * 0.5) return true;
         }
         return false;
       }
@@ -2750,11 +2424,13 @@
       function executeOrderNow() {
         var orderedCount = 0;
         var totalPaid = 0.0;
+        var orderDateIso = window.NuvoriModel.addDaysToIso(getTodayIso(), state.dayOffset);
         for (var i = 0; i < state.items.length; i++) {
           var it = state.items[i];
           var ev = evaluateItem(it);
           if (ev.isShort && it.checkedForOrder !== false) {
             it.boughtDay = state.dayOffset;
+            it.lastPurchaseDate = orderDateIso;
             it.manualNeedToBuy = false;
             it.isManuallyAdded = false;
             orderedCount++;
@@ -2955,7 +2631,7 @@
           return true;
         });
         rows.sort(function(a, b) {
-          return (a.item.cycleDays - a.ev.elapsed) - (b.item.cycleDays - b.ev.elapsed);
+          return (a.estimatedDaysLeft) - (b.estimatedDaysLeft);
         });
 
         wrap.appendChild(el("div", "section-label", "📈 소비 패턴 · 영수증으로 추정"));
@@ -2974,10 +2650,10 @@
         for (var i = 0; i < rows.length; i++) {
           var item = rows[i].item;
           var ev = rows[i].ev;
-          var cycle = Math.max(1, Math.round(Number(item.cycleDays) || 1));
+          var cycle = Math.max(1, Math.round(Number(rows[i].effectiveCycleDays) || Number(item.cycleDays) || 1));
           var speedText = "약 " + cycle + "일마다";
-          var remain = Math.max(0, Math.round(cycle - ev.elapsed));
-          var stage = getHsmmStage(ev.belief);
+          var remain = rows[i].estimatedDaysLeft;
+          var stage = rows[i].stage;
 
           var row = el("div", "cons-row");
 
@@ -3008,7 +2684,7 @@
           ));
           row.appendChild(outCell);
 
-          var rc = countReceiptsForItem(item);
+          var rc = rows[i].receiptCount;
           row.appendChild(el(
             "div",
             "cons-cell-basis cons-basis",
@@ -3061,14 +2737,9 @@
         return matches.length > 0 ? matches[0] : null;
       }
 
-      // 빨리 써야 하는 품목: 아직 부족하지 않은 신선 식품(주기 14일 이하) 중 남은 날이 적은 순
+      // 빨리 써야 하는 품목: model/hsmm-engine.js 의 predictInventory 결과를 그대로 사용
       function getUseSoonEntries(summary) {
-        return summary.okEntries
-          .filter(function(e) { return (Number(e.item.cycleDays) || 0) <= 14; })
-          .map(function(e) {
-            return { item: e.item, daysLeft: Math.max(0, Math.round(e.item.cycleDays * 0.75) - e.ev.elapsed) };
-          })
-          .sort(function(a, b) { return a.daysLeft - b.daysLeft; });
+        return (summary && Array.isArray(summary.useSoonEntries)) ? summary.useSoonEntries : [];
       }
 
       function mostCommonStore(entries) {
@@ -3355,7 +3026,7 @@
             var info = el("div", "item-info");
             info.appendChild(el("div", "item-name", entry.item.name));
             var depPct = Math.round(entry.ev.belief.pDepleted * 100);
-            var subDesc = formatDaysAgo(entry.item, entry.ev.elapsed) + " · 고갈확률 " + depPct + "% (주기 " + entry.item.cycleDays + "일)";
+            var subDesc = formatDaysAgo(entry.item, entry.ev.elapsed) + " · 고갈확률 " + depPct + "% (주기 " + (entry.ev.effectiveCycleDays || entry.item.cycleDays) + "일)";
             info.appendChild(el("div", "item-days", subDesc));
             left.appendChild(info);
             row.appendChild(left);
@@ -3428,7 +3099,7 @@
             return {
               name: it.name,
               elapsed: ev.elapsed,
-              cycleDays: it.cycleDays,
+              cycleDays: ev.effectiveCycleDays || it.cycleDays,
               pDepleted: Math.round(ev.belief.pDepleted * 100),
               isShort: ev.isShort
             };
@@ -3610,9 +3281,17 @@
         goToTab("inventory");
       });
       document.getElementById("nv-card-grocery").addEventListener("click", openShoppingList);
-      // 로그인/로그아웃 시 절약액 표시를 다시 그린다
+      // 로그인/로그아웃 시 저장소 어댑터(Supabase ↔ localStorage)를 전환하고 화면을 다시 그린다
       if (window.NuvoriAuth && typeof window.NuvoriAuth.onChange === "function") {
-        window.NuvoriAuth.onChange(function() { renderHomeView(); });
+        window.NuvoriAuth.onChange(function(session) {
+          inventoryStore.onSessionChange(session, state.dayOffset, getTodayIso()).then(function(syncResult) {
+            if (syncResult && syncResult.state) {
+              state.items = syncResult.state.items;
+              state.receipts = syncResult.state.receipts;
+            }
+            renderAll();
+          });
+        });
       }
       document.getElementById("nv-savings").addEventListener("click", function() {
         showToast("이번 주 절약액이에요. 아직 남아 있어서 다시 사지 않아도 되는 품목의 가격을 더했어요.");
@@ -3713,91 +3392,47 @@
         }
       });
 
-      function compressImageToBase64(file, callback) {
-        var reader = new FileReader();
-        reader.onload = function(e) {
-          var img = new Image();
-          img.onload = function() {
-            var maxDim = 1600;
-            var w = img.width;
-            var h = img.height;
-            if (w > maxDim || h > maxDim) {
-              if (w > h) {
-                h = Math.round(h * (maxDim / w));
-                w = maxDim;
-              } else {
-                w = Math.round(w * (maxDim / h));
-                h = maxDim;
-              }
-            }
-            var canvas = document.createElement("canvas");
-            canvas.width = w;
-            canvas.height = h;
-            var ctx = canvas.getContext("2d");
-            ctx.drawImage(img, 0, 0, w, h);
-            var dataUrl = canvas.toDataURL("image/jpeg", 0.88);
-            var base64Data = dataUrl.split(",")[1];
-            callback(null, base64Data);
-          };
-          img.onerror = function() { callback(new Error("이미지 로드 실패")); };
-          img.src = e.target.result;
-        };
-        reader.onerror = function() { callback(new Error("파일 읽기 실패")); };
-        reader.readAsDataURL(file);
+      function setUploadStatus(title, sub) {
+        var statusTitle = document.getElementById("upload-status-title");
+        var statusSub = document.getElementById("upload-status-sub");
+        if (statusTitle) statusTitle.textContent = title;
+        if (statusSub) statusSub.textContent = sub;
+      }
+
+      function applyReceiptParseResult(result) {
+        setUploadStatus(
+          "영수증 사진 찍기 / 파일 올리기",
+          "사진을 올리면 아래에서 품목을 확인·수정한 뒤 등록할 수 있습니다"
+        );
+        if (result && result.base64Jpeg) {
+          lastUploadedBase64 = result.base64Jpeg;
+        }
+        if (result && result.ok) {
+          showToast("🔍 영수증 " + result.itemCount + "개 품목 인식 완료! 내용을 확인·수정한 뒤 등록을 눌러주세요.");
+        } else if (result && result.status === "invalid_receipt") {
+          showToast("⚠️ 자동 인식 제외: " + result.reason + " (필요 시 아래에서 직접 수정·추가 가능)");
+        } else if (result && result.status === "error") {
+          showToast("⚠️ 영수증 자동 파싱 오류(" + result.errorMessage + ") — 아래 확인 창에서 직접 수정하거나 다시 파싱할 수 있습니다.");
+        }
+        state.pendingReceipt = result.draft;
+        state.activeTab = "inventory";
+        state.subMode = "receipt";
+        renderAll();
       }
 
       function requestReceiptOcr(base64Jpeg) {
-        var statusTitle = document.getElementById("upload-status-title");
-        var statusSub = document.getElementById("upload-status-sub");
-        statusTitle.textContent = "⏳ 영수증 AI 분석 중...";
-        statusSub.textContent = "인식 완료 후 바로 등록되지 않고 확인/수정 창이 열립니다";
-
+        setUploadStatus(
+          "⏳ 영수증 AI 분석 중...",
+          "인식 완료 후 바로 등록되지 않고 확인/수정 창이 열립니다"
+        );
         var existingNames = state.items.map(function(it) { return it.name; });
-        NuvoriAPI.parseReceipt({
+        window.NuvoriReceiptService.parseReceiptFromBase64({
           imageBase64: base64Jpeg,
           mimeType: "image/jpeg",
           existingNames: existingNames,
-          todayIso: getTodayIso()
-        })
-        .then(function(parsed) {
-          statusTitle.textContent = "영수증 사진 찍기 / 파일 올리기";
-          statusSub.textContent = "사진을 올리면 아래에서 품목을 확인·수정한 뒤 등록할 수 있습니다";
-          if (!parsed || parsed.isValidGroceryReceipt === false || !Array.isArray(parsed.items) || parsed.items.length === 0) {
-            var reasonMsg = (parsed && parsed.reason)
-              ? parsed.reason
-              : "식료품 영수증이 아니거나 식재료 항목을 찾을 수 없습니다.";
-            showToast("⚠️ 자동 인식 제외: " + reasonMsg + " (필요 시 아래에서 직접 수정·추가 가능)");
-            openReceiptReviewEditor({
-              storeName: (parsed && parsed.storeName) || "마트",
-              purchaseDate: (parsed && parsed.purchaseDate) || getTodayIso(),
-              note: "⚠️ AI 판별 메모: " + reasonMsg + " — 직접 품목을 입력하거나 [✕ 닫기]를 눌러 취소하세요.",
-              items: [{ id: "", name: "", price: 4.50, cycleDays: 7 }]
-            });
-            return;
-          }
-          showToast("🔍 영수증 " + parsed.items.length + "개 품목 인식 완료! 내용을 확인·수정한 뒤 등록을 눌러주세요.");
-          openReceiptReviewEditor({
-            storeName: parsed.storeName || "마트",
-            purchaseDate: parsed.purchaseDate || getTodayIso(),
-            items: parsed.items
-          });
-        })
-        .catch(function(errObj) {
-          statusTitle.textContent = "영수증 사진 찍기 / 파일 올리기";
-          statusSub.textContent = "사진을 올리면 아래에서 품목을 확인·수정한 뒤 등록할 수 있습니다";
-          var errMsg = (errObj && errObj.message) ? errObj.message : "서버 연결 실패";
-          var isKeyInvalid = errMsg.indexOf("API key not valid") !== -1 || errMsg.indexOf("GEMINI_API_KEY") !== -1;
-          showToast("⚠️ 영수증 자동 파싱 오류(" + errMsg + ") — 아래 확인 창에서 직접 수정하거나 다시 파싱할 수 있습니다.");
-          openReceiptReviewEditor({
-            storeName: "마트",
-            purchaseDate: getTodayIso(),
-            needsApiKeyRetry: isKeyInvalid,
-            note: isKeyInvalid
-              ? "⚠️ 현재 Netlify 환경변수(GEMINI_API_KEY)가 유효하지 않습니다('API key not valid'). Netlify 환경변수에 유효한 키를 설정한 뒤 [🔄 사진 다시 파싱]을 누르거나, 품목을 직접 입력해 등록하세요."
-              : ("⚠️ 영수증 자동 파싱 중 오류(" + errMsg + ")가 발생했습니다. [🔄 사진 다시 파싱]을 누르거나 품목을 직접 입력해 등록하세요."),
-            items: [{ id: "", name: "", price: 4.50, cycleDays: 7 }]
-          });
-        });
+          todayIso: getTodayIso(),
+          apiClient: window.NuvoriAPI
+        }).then(applyReceiptParseResult);
       }
 
       document.getElementById("file-upload").addEventListener("change", function(ev) {
@@ -3808,27 +3443,16 @@
       });
 
       function handleReceiptFile(file) {
-        var statusTitle = document.getElementById("upload-status-title");
-        var statusSub = document.getElementById("upload-status-sub");
-        statusTitle.textContent = "⏳ 영수증 사진 압축 중...";
-        statusSub.textContent = "인식 완료 후 바로 등록되지 않고 확인/수정 창이 열립니다";
-
-        compressImageToBase64(file, function(err, base64Jpeg) {
-          if (err || !base64Jpeg) {
-            statusTitle.textContent = "영수증 사진 찍기 / 파일 올리기";
-            statusSub.textContent = "사진을 올리면 아래에서 품목을 확인·수정한 뒤 등록할 수 있습니다";
-            openReceiptReviewEditor({
-              storeName: "마트",
-              purchaseDate: getTodayIso(),
-              note: "⚠️ 이미지 읽기에 실패하여 직접 입력/수정 모드로 열렸습니다.",
-              items: [{ id: "", name: "", price: 4.50, cycleDays: 7 }]
-            });
-            return;
-          }
-
-          lastUploadedBase64 = base64Jpeg;
-          requestReceiptOcr(base64Jpeg);
-        });
+        setUploadStatus(
+          "⏳ 영수증 사진 압축·분석 중...",
+          "인식 완료 후 바로 등록되지 않고 확인/수정 창이 열립니다"
+        );
+        var existingNames = state.items.map(function(it) { return it.name; });
+        window.NuvoriReceiptService.parseReceiptFile(file, {
+          existingNames: existingNames,
+          todayIso: getTodayIso(),
+          apiClient: window.NuvoriAPI
+        }).then(applyReceiptParseResult);
       }
 
       document.getElementById("btn-add-buy-item").addEventListener("click", addNewItemToBuyList);
