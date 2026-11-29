@@ -1,11 +1,13 @@
 -- ============================================================================
--- Nuvori 0001_init.sql — Supabase 전환용 초기 스키마 초안
+-- Nuvori 0001_init.sql — [폐기된 초기 초안 · 실행 금지]
 -- ============================================================================
--- ⚠️ 문서용 초안입니다. 아직 어떤 환경에도 적용하지 않는다.
---    - 적용 시점: localStorage(nuvori_poc_state_v2) → Supabase 마이그레이션
---      승인 후, contracts/inventory-state.schema.json과 재대조하여 적용.
---    - 기준 계약: contracts/inventory-state.schema.json (2026-11-25 시점)
---    - 필드 매핑 세부 규칙은 db/mapping.md 참조.
+-- ⚠️ DO NOT EXECUTE: 실제 원격 Supabase DB (vapzxslqrcvuuyfmpljy)에는
+--    이미 정규화 스키마(stores / ingredients / inventory_items / receipts /
+--    receipt_items / inventory_events / recipes / meal_plans)가 존재한다.
+--    이 파일을 실행하면 receipts/receipt_items 이름 충돌로 실패한다.
+--    실제 적용할 증분 마이그레이션은 `db/migrations/0003_add_size_hsmm_and_upsert_rpcs.sql`
+--    을 사용하고, 매핑 기준은 `db/mapping.md`를 참조한다.
+-- ============================================================================
 --
 -- 설계 노트
 --    - 클라이언트가 생성하는 id("eggs", "rcpt_123" 등)는 사용자마다 충돌할 수
