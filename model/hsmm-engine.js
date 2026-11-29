@@ -1,14 +1,214 @@
 /*
- * Nuvori 3-State Hierarchical HSMM 소진 예측 엔진
- * (model/ 디렉토리의 정규 구현 — web/index.html과 simulation/hhmm_pomdp_simulation.py가 함께 참조하는 형식 유지)
+ * Nuvori 3-State Hierarchical HSMM 소진 예측 엔진 + UI 독립 예측 파사드
+ * (model/ 디렉토리의 정규 구현 — web/index.html, mobile/, packages/가 공용 참조)
  *
  * 상태 정의:
  *   S2 (Surplus/여유) → S1 (Normal/보통) → S0 (Depleted/소진)
- * 경과일(elapsedDays)과 품목별 소비주기(cycleDays)로 벨리프를 전파하고
- * 소진 확률 pDepleted를 반환한다. 순수 함수만 포함 (DOM/상태 의존 없음).
+ *
+ * 순수 함수만 포함 (DOM/상태/localStorage 의존 없음).
+ * - 기존 API(computeHsmmBelief / inferCycleDaysByName / evaluateItemForOffset / updateCycleDays)
+ *   100% 하위호환 유지.
+ * - 확장 API: 수량(quantity) & 용량(sizeValue/sizeUnit) 기반 유효 주기 계산,
+ *   절대일(lastPurchaseDate) 기준 평가(evaluateItemAtDate), 전체 인벤토리 예측 파사드(predictInventory).
  */
 (function () {
   "use strict";
+
+  var SUPPORTED_SIZE_UNITS = [
+    "g", "kg", "oz", "lb",
+    "ml", "l", "fl_oz", "gal",
+    "ea", "pack", "bunch"
+  ];
+
+  var UNIT_CONVERSIONS = {
+    g: { group: "weight_g", factor: 1 },
+    kg: { group: "weight_g", factor: 1000 },
+    oz: { group: "weight_g", factor: 28.3495 },
+    lb: { group: "weight_g", factor: 453.592 },
+    ml: { group: "volume_ml", factor: 1 },
+    l: { group: "volume_ml", factor: 1000 },
+    fl_oz: { group: "volume_ml", factor: 29.5735 },
+    gal: { group: "volume_ml", factor: 3785.41 },
+    ea: { group: "count", factor: 1 },
+    pack: { group: "count", factor: 1 },
+    bunch: { group: "count", factor: 1 }
+  };
+
+  var PACKAGE_SCALE_EXPONENT = 0.85;
+  var PACKAGE_SCALE_MIN = 0.4;
+  var PACKAGE_SCALE_MAX = 3.0;
+  var ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+  function clamp(val, min, max) {
+    return Math.min(max, Math.max(min, val));
+  }
+
+  function normalizeSizeUnit(raw) {
+    if (typeof raw !== "string") return null;
+    var s = raw.trim().toLowerCase().replace(/\./g, "").replace(/\s+/g, "_");
+    if (!s) return null;
+    if (UNIT_CONVERSIONS[s]) return s;
+    if (s === "gram" || s === "grams" || s === "gm") return "g";
+    if (s === "kilogram" || s === "kilograms" || s === "kgs") return "kg";
+    if (s === "ounce" || s === "ounces") return "oz";
+    if (s === "lbs" || s === "pound" || s === "pounds") return "lb";
+    if (s === "milliliter" || s === "milliliters" || s === "cc") return "ml";
+    if (s === "liter" || s === "liters" || s === "litre" || s === "litres" || s === "lt") return "l";
+    if (s === "floz" || s === "fluid_oz" || s === "fluid_ounce") return "fl_oz";
+    if (s === "gallon" || s === "gallons") return "gal";
+    if (s === "개" || s === "구" || s === "입" || s === "each" || s === "ct" || s === "count" || s === "pc" || s === "pcs") return "ea";
+    if (s === "팩" || s === "봉" || s === "봉지" || s === "통" || s === "병" || s === "캔" || s === "pkg" || s === "pk" || s === "bag" || s === "box") return "pack";
+    if (s === "단" || s === "묶음" || s === "송이" || s === "포기") return "bunch";
+    return null;
+  }
+
+  function normalizePackageSize(quantity, sizeValue, sizeUnit) {
+    var qNum = Number(quantity);
+    var qty = (isFinite(qNum) && qNum > 0) ? qNum : 1;
+    var u = normalizeSizeUnit(sizeUnit);
+    var vNum = (sizeValue === null || sizeValue === undefined || sizeValue === "")
+      ? NaN
+      : Number(sizeValue);
+    var validVal = (isFinite(vNum) && vNum > 0 && u) ? vNum : null;
+
+    if (validVal !== null && u && UNIT_CONVERSIONS[u]) {
+      var conv = UNIT_CONVERSIONS[u];
+      var unitAmount = validVal * conv.factor;
+      return {
+        quantity: qty,
+        sizeValue: validVal,
+        sizeUnit: u,
+        group: conv.group,
+        unitAmount: unitAmount,
+        totalAmount: unitAmount * qty
+      };
+    }
+
+    return {
+      quantity: qty,
+      sizeValue: null,
+      sizeUnit: null,
+      group: null,
+      unitAmount: null,
+      totalAmount: null
+    };
+  }
+
+  function inferDefaultBaselineSize(name) {
+    var s = String(name || "").toLowerCase();
+    if (!s) return null;
+    if (s.indexOf("우유") !== -1 || s.indexOf("milk") !== -1 || s.indexOf("두유") !== -1 || s.indexOf("오트밀크") !== -1) {
+      return { group: "volume_ml", amount: 1000 };
+    }
+    if (s.indexOf("계란") !== -1 || s.indexOf("달걀") !== -1 || s.indexOf("egg") !== -1) {
+      return { group: "count", amount: 12 };
+    }
+    if (s.indexOf("시금치") !== -1 || s.indexOf("상추") !== -1 || s.indexOf("샐러드") !== -1 || s.indexOf("spinach") !== -1) {
+      return { group: "weight_g", amount: 200 };
+    }
+    if (s.indexOf("딸기") !== -1 || s.indexOf("블루베리") !== -1 || s.indexOf("베리") !== -1 || s.indexOf("berry") !== -1) {
+      return { group: "weight_g", amount: 300 };
+    }
+    if (s.indexOf("두부") !== -1 || s.indexOf("tofu") !== -1) {
+      return { group: "weight_g", amount: 350 };
+    }
+    if (s.indexOf("연어") !== -1 || s.indexOf("생선") !== -1 || s.indexOf("salmon") !== -1) {
+      return { group: "weight_g", amount: 350 };
+    }
+    if (s.indexOf("삼겹살") !== -1 || s.indexOf("고기") !== -1 || s.indexOf("닭") !== -1 || s.indexOf("소고기") !== -1 || s.indexOf("돼지") !== -1 || s.indexOf("chicken") !== -1 || s.indexOf("beef") !== -1 || s.indexOf("pork") !== -1) {
+      return { group: "weight_g", amount: 500 };
+    }
+    if (s.indexOf("치즈") !== -1 || s.indexOf("cheese") !== -1 || s.indexOf("버터") !== -1 || s.indexOf("butter") !== -1) {
+      return { group: "weight_g", amount: 250 };
+    }
+    if (s.indexOf("빵") !== -1 || s.indexOf("bread") !== -1) {
+      return { group: "weight_g", amount: 450 };
+    }
+    if (s.indexOf("양파") !== -1 || s.indexOf("감자") !== -1 || s.indexOf("사과") !== -1) {
+      return { group: "weight_g", amount: 1000 };
+    }
+    if (s.indexOf("파스타") !== -1 || s.indexOf("pasta") !== -1 || s.indexOf("커피") !== -1 || s.indexOf("coffee") !== -1) {
+      return { group: "weight_g", amount: 450 };
+    }
+    if (s.indexOf("간장") !== -1 || s.indexOf("올리브") !== -1 || s.indexOf("식용유") !== -1 || s.indexOf("오일") !== -1 || s.indexOf("oil") !== -1) {
+      return { group: "volume_ml", amount: 500 };
+    }
+    if (s.indexOf("쌀") !== -1 || s.indexOf("rice") !== -1) {
+      return { group: "weight_g", amount: 4000 };
+    }
+    return null;
+  }
+
+  function computePackageScale(item) {
+    var baseCycle = Math.max(1, Number(item && item.cycleDays) || 10);
+    var pkg = normalizePackageSize(
+      item && item.quantity,
+      item && item.sizeValue,
+      item && item.sizeUnit
+    );
+
+    var baselineAmount = null;
+    var baselineGroup = null;
+    var itemBaseAmt = Number(item && item.baselineSizeAmount);
+    var itemBaseGrp = item && item.baselineSizeGroup;
+
+    if (isFinite(itemBaseAmt) && itemBaseAmt > 0 && itemBaseGrp && pkg.group === itemBaseGrp) {
+      baselineAmount = itemBaseAmt;
+      baselineGroup = itemBaseGrp;
+    } else if (pkg.group) {
+      var inferred = inferDefaultBaselineSize(item && item.name);
+      if (inferred && inferred.group === pkg.group) {
+        baselineAmount = inferred.amount;
+        baselineGroup = inferred.group;
+      }
+    }
+
+    var scale = 1.0;
+    if (pkg.totalAmount !== null && baselineAmount !== null && baselineAmount > 0) {
+      var ratio = pkg.totalAmount / baselineAmount;
+      scale = clamp(Math.pow(ratio, PACKAGE_SCALE_EXPONENT), PACKAGE_SCALE_MIN, PACKAGE_SCALE_MAX);
+    } else if (pkg.quantity !== 1) {
+      scale = clamp(Math.pow(pkg.quantity, PACKAGE_SCALE_EXPONENT), PACKAGE_SCALE_MIN, PACKAGE_SCALE_MAX);
+    }
+
+    var effectiveCycleDays = (scale === 1.0)
+      ? baseCycle
+      : Math.max(1, Math.round(baseCycle * scale));
+
+    return {
+      scale: scale,
+      baseCycleDays: baseCycle,
+      effectiveCycleDays: effectiveCycleDays,
+      pkg: pkg,
+      baselineAmount: baselineAmount,
+      baselineGroup: baselineGroup
+    };
+  }
+
+  function computeEffectiveCycleDays(item) {
+    return computePackageScale(item).effectiveCycleDays;
+  }
+
+  function formatPackageBadge(item) {
+    var pkg = normalizePackageSize(
+      item && item.quantity,
+      item && item.sizeValue,
+      item && item.sizeUnit
+    );
+    var unitLabel = pkg.sizeUnit === "fl_oz" ? "fl oz"
+      : (pkg.sizeUnit === "l" ? "L"
+      : (pkg.sizeUnit === "ea" ? "개"
+      : (pkg.sizeUnit === "pack" ? "팩"
+      : (pkg.sizeUnit === "bunch" ? "단" : (pkg.sizeUnit || "")))));
+    if (pkg.sizeValue !== null && unitLabel) {
+      var sizeStr = pkg.sizeValue + (unitLabel === "개" || unitLabel === "팩" || unitLabel === "단" ? "" : " ") + unitLabel;
+      return pkg.quantity > 1 ? (pkg.quantity + " × " + sizeStr) : sizeStr;
+    }
+    if (pkg.quantity > 1) {
+      return pkg.quantity + "개";
+    }
+    return "";
+  }
 
   function computeHsmmBelief(elapsedDays, cycleDays) {
     var bS2 = 1.0;
@@ -49,13 +249,15 @@
     return 10;
   }
 
-  // 순수 평가 함수: 앱 상태(state) 대신 dayOffset를 인자로 받는다.
+  // 기존 호환 순수 평가 함수: 반환 키 { elapsed, belief, isShort } 고정.
+  // quantity/sizeValue/sizeUnit이 존재하면 유효 소비주기(effectiveCycleDays)를 반영한다.
   function evaluateItemForOffset(item, dayOffset) {
     var elapsed = Math.max(0, dayOffset - item.boughtDay);
-    var belief = computeHsmmBelief(elapsed, Math.max(1, item.cycleDays));
+    var effectiveCycle = computeEffectiveCycleDays(item);
+    var belief = computeHsmmBelief(elapsed, Math.max(1, effectiveCycle));
     var isShort = Boolean(item.manualNeedToBuy) ||
       (belief.pDepleted >= 0.24) ||
-      (elapsed >= Math.round(item.cycleDays * 0.75));
+      (elapsed >= Math.round(effectiveCycle * 0.75));
     return {
       elapsed: elapsed,
       belief: belief,
@@ -73,15 +275,228 @@
     return Math.max(2, 0.7 * prev + 0.3 * observedIntervalDays);
   }
 
-  // web/index.html 인라인 스크립트와 packages/api-client가 함께 쓸 수 있도록 전역 노출
-  // (기존 호출부의 직접 참조(computeHsmmBelief/inferCycleDaysByName) 호환용 bare 전역 + 네임스페이스)
-  window.NuvoriModel = {
+  // 이전 구매의 패키지 크기 배율(prevScale)을 보정해 기준 패키지(1x) 주기를 학습한다.
+  function updateCycleDaysForPurchase(prevCycleDays, observedIntervalDays, prevScale) {
+    var s = (isFinite(Number(prevScale)) && Number(prevScale) > 0)
+      ? clamp(Number(prevScale), PACKAGE_SCALE_MIN, PACKAGE_SCALE_MAX)
+      : 1.0;
+    var normalizedInterval = observedIntervalDays / s;
+    return Math.round(updateCycleDays(prevCycleDays, normalizedInterval));
+  }
+
+  function parseUtcDate(isoStr) {
+    if (typeof isoStr !== "string" || !ISO_DATE_RE.test(isoStr.trim())) return null;
+    var parts = isoStr.trim().split("-");
+    var d = Date.UTC(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+    return isNaN(d) ? null : d;
+  }
+
+  function formatUtcDate(ms) {
+    var d = new Date(ms);
+    var y = d.getUTCFullYear();
+    var m = String(d.getUTCMonth() + 1);
+    if (m.length < 2) m = "0" + m;
+    var day = String(d.getUTCDate());
+    if (day.length < 2) day = "0" + day;
+    return y + "-" + m + "-" + day;
+  }
+
+  function getTodayIsoLocal() {
+    var now = new Date();
+    var y = now.getFullYear();
+    var m = String(now.getMonth() + 1);
+    if (m.length < 2) m = "0" + m;
+    var day = String(now.getDate());
+    if (day.length < 2) day = "0" + day;
+    return y + "-" + m + "-" + day;
+  }
+
+  function daysBetweenIso(fromIso, toIso) {
+    var a = parseUtcDate(fromIso);
+    var b = parseUtcDate(toIso);
+    if (a === null || b === null) return 0;
+    return Math.round((b - a) / 86400000);
+  }
+
+  function addDaysToIso(isoStr, deltaDays) {
+    var base = parseUtcDate(isoStr);
+    if (base === null) return isoStr;
+    return formatUtcDate(base + Math.round(Number(deltaDays) || 0) * 86400000);
+  }
+
+  // HSMM belief → 3단계 (퍼센트 대신 단계로만 표시)
+  function getHsmmStage(belief) {
+    var b = belief || {};
+    var s2 = Number(b.pSurplus) || 0;
+    var s1 = Number(b.pNormal) || 0;
+    var s0 = Number(b.pDepleted) || 0;
+    if (s2 >= s1 && s2 >= s0) return { level: 3, label: "여유" };
+    if (s1 >= s0) return { level: 2, label: "보통" };
+    return { level: 1, label: "거의 다 씀" };
+  }
+
+  function countReceiptsForItem(item, receipts) {
+    var list = Array.isArray(receipts) ? receipts : [];
+    if (!item) return 0;
+    var n = 0;
+    for (var i = 0; i < list.length; i++) {
+      var r = list[i];
+      if (!r) continue;
+      var hit = (Array.isArray(r.addedItemIds) && r.addedItemIds.indexOf(item.id) !== -1) ||
+        Boolean(r.prevItemMap && r.prevItemMap[item.id]);
+      if (!hit && Array.isArray(r.items)) {
+        for (var j = 0; j < r.items.length; j++) {
+          if (r.items[j] && r.items[j].name === item.name) {
+            hit = true;
+            break;
+          }
+        }
+      }
+      if (hit) n++;
+    }
+    return n;
+  }
+
+  // DB 친화적 절대일 기반 평가 함수 (UI 상태에 의존하지 않음)
+  function evaluateItemAtDate(item, options) {
+    var opts = options || {};
+    var dayOffset = typeof opts.dayOffset === "number" ? opts.dayOffset : 0;
+    var todayIso = (typeof opts.todayIso === "string" && ISO_DATE_RE.test(opts.todayIso))
+      ? opts.todayIso
+      : getTodayIsoLocal();
+    var asOfDateIso = (typeof opts.asOfDateIso === "string" && ISO_DATE_RE.test(opts.asOfDateIso))
+      ? opts.asOfDateIso
+      : addDaysToIso(todayIso, dayOffset);
+
+    var elapsed;
+    if (item && typeof item.lastPurchaseDate === "string" && ISO_DATE_RE.test(item.lastPurchaseDate)) {
+      elapsed = Math.max(0, daysBetweenIso(item.lastPurchaseDate, asOfDateIso));
+    } else if (item && typeof item.boughtDay === "number" && isFinite(item.boughtDay)) {
+      elapsed = Math.max(0, dayOffset - item.boughtDay);
+    } else {
+      elapsed = 0;
+    }
+
+    var scaleInfo = computePackageScale(item || {});
+    var effectiveCycle = scaleInfo.effectiveCycleDays;
+    var belief = computeHsmmBelief(elapsed, effectiveCycle);
+    var shortThresholdDay = Math.round(effectiveCycle * 0.75);
+    var isShort = Boolean(item && item.manualNeedToBuy) ||
+      (belief.pDepleted >= 0.24) ||
+      (elapsed >= shortThresholdDay);
+    var stage = getHsmmStage(belief);
+    var estimatedDaysLeft = Math.max(0, Math.round(effectiveCycle - elapsed));
+    var daysUntilShort = Math.max(0, shortThresholdDay - elapsed);
+    var status = (item && item.manualNeedToBuy) ? "manual_buy" : (isShort ? "short" : "ok");
+
+    return {
+      elapsed: elapsed,
+      belief: belief,
+      isShort: isShort,
+      status: status,
+      stage: stage,
+      baseCycleDays: scaleInfo.baseCycleDays,
+      effectiveCycleDays: effectiveCycle,
+      packageScale: scaleInfo.scale,
+      packageBadge: formatPackageBadge(item),
+      estimatedDaysLeft: estimatedDaysLeft,
+      daysUntilShort: daysUntilShort
+    };
+  }
+
+  // UI 독립 예측 파사드: DB의 items + receipts를 읽어 모든 화면이 공유하는 요약 DTO를 반환한다.
+  function predictInventory(items, receipts, options) {
+    var itemList = Array.isArray(items) ? items : [];
+    var receiptList = Array.isArray(receipts) ? receipts : [];
+    var opts = options || {};
+
+    var entries = [];
+    var shortEntries = [];
+    var okEntries = [];
+    var savedMoney = 0.0;
+    var estimatedBuyCost = 0.0;
+
+    for (var i = 0; i < itemList.length; i++) {
+      var item = itemList[i];
+      if (!item) continue;
+      var ev = evaluateItemAtDate(item, opts);
+      var entry = {
+        item: item,
+        ev: ev,
+        stage: ev.stage,
+        effectiveCycleDays: ev.effectiveCycleDays,
+        estimatedDaysLeft: ev.estimatedDaysLeft,
+        daysUntilShort: ev.daysUntilShort,
+        receiptCount: countReceiptsForItem(item, receiptList),
+        status: ev.status
+      };
+      entries.push(entry);
+      if (ev.isShort) {
+        shortEntries.push(entry);
+        estimatedBuyCost += Number(item.price) || 0;
+      } else {
+        okEntries.push(entry);
+        savedMoney += Number(item.price) || 0;
+      }
+    }
+
+    shortEntries.sort(function (a, b) {
+      return (b.ev.elapsed / Math.max(1, b.effectiveCycleDays)) -
+        (a.ev.elapsed / Math.max(1, a.effectiveCycleDays));
+    });
+
+    var useSoonEntries = okEntries
+      .filter(function (e) { return e.effectiveCycleDays <= 14; })
+      .map(function (e) {
+        return {
+          item: e.item,
+          ev: e.ev,
+          daysLeft: e.daysUntilShort
+        };
+      })
+      .sort(function (a, b) { return a.daysLeft - b.daysLeft; });
+
+    return {
+      entries: entries,
+      shortEntries: shortEntries,
+      okEntries: okEntries,
+      useSoonEntries: useSoonEntries,
+      savedMoney: savedMoney,
+      estimatedBuyCost: estimatedBuyCost,
+      totalCount: entries.length,
+      toBuyCount: shortEntries.length,
+      okCount: okEntries.length
+    };
+  }
+
+  var api = {
+    SUPPORTED_SIZE_UNITS: SUPPORTED_SIZE_UNITS,
+    normalizeSizeUnit: normalizeSizeUnit,
+    normalizePackageSize: normalizePackageSize,
+    inferDefaultBaselineSize: inferDefaultBaselineSize,
+    computePackageScale: computePackageScale,
+    computeEffectiveCycleDays: computeEffectiveCycleDays,
+    formatPackageBadge: formatPackageBadge,
     computeHsmmBelief: computeHsmmBelief,
     inferCycleDaysByName: inferCycleDaysByName,
     evaluateItemForOffset: evaluateItemForOffset,
-    updateCycleDays: updateCycleDays
+    evaluateItemAtDate: evaluateItemAtDate,
+    predictInventory: predictInventory,
+    getHsmmStage: getHsmmStage,
+    countReceiptsForItem: countReceiptsForItem,
+    updateCycleDays: updateCycleDays,
+    updateCycleDaysForPurchase: updateCycleDaysForPurchase,
+    daysBetweenIso: daysBetweenIso,
+    addDaysToIso: addDaysToIso
   };
-  window.computeHsmmBelief = computeHsmmBelief;
-  window.inferCycleDaysByName = inferCycleDaysByName;
-  window.updateCycleDays = updateCycleDays;
+
+  if (typeof window !== "undefined") {
+    window.NuvoriModel = api;
+    window.computeHsmmBelief = computeHsmmBelief;
+    window.inferCycleDaysByName = inferCycleDaysByName;
+    window.updateCycleDays = updateCycleDays;
+  }
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = api;
+  }
 })();

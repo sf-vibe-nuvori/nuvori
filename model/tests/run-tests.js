@@ -290,6 +290,115 @@ describe("전역 노출 호환", function () {
 });
 
 // ============================================================
+describe("quantity & size 단위 정규화 및 유효 소비주기 스케일링", function () {
+  var normalizeSizeUnit = NuvoriModel.normalizeSizeUnit;
+  var normalizePackageSize = NuvoriModel.normalizePackageSize;
+  var computeEffectiveCycleDays = NuvoriModel.computeEffectiveCycleDays;
+  var formatPackageBadge = NuvoriModel.formatPackageBadge;
+  var updateCycleDaysForPurchase = NuvoriModel.updateCycleDaysForPurchase;
+
+  assert(normalizeSizeUnit("OZ") === "oz", "OZ → oz");
+  assert(normalizeSizeUnit("fl oz") === "fl_oz", "fl oz → fl_oz");
+  assert(normalizeSizeUnit("L") === "l", "L → l");
+  assert(normalizeSizeUnit("lbs.") === "lb", "lbs. → lb");
+  assert(normalizeSizeUnit("개") === "ea", "개 → ea");
+  assert(normalizeSizeUnit("팩") === "pack", "팩 → pack");
+  assert(normalizeSizeUnit("invalid_unit") === null, "허용 목록 외 단위 → null");
+
+  var p1 = normalizePackageSize(2, 16, "oz");
+  assert(p1.group === "weight_g", "oz → weight_g");
+  assert(approxEq(p1.unitAmount, 16 * 28.3495, 1e-4), "16 oz → g 환산");
+  assert(approxEq(p1.totalAmount, 2 * 16 * 28.3495, 1e-4), "2 × 16 oz 총량");
+
+  var p2 = normalizePackageSize(1, 1.89, "L");
+  assert(p2.group === "volume_ml" && approxEq(p2.totalAmount, 1890, 1e-4), "1.89 L → 1890 ml");
+
+  // 레거시(수량 1, 크기 없음) → 기존 cycleDays와 100% 동일
+  assert(computeEffectiveCycleDays({ name: "우유", cycleDays: 8 }) === 8, "레거시 우유 → 8일 유지");
+  assert(computeEffectiveCycleDays({ name: "우유", cycleDays: 8, quantity: 1, sizeValue: null, sizeUnit: null }) === 8, "1팩 크기 미표기 → 8일 유지");
+
+  // 우유 2L(기준 1000ml 대비 2x) → 유효 소비주기 증가 (~8 * 2^0.85 ≈ 14일)
+  var milk2L = computeEffectiveCycleDays({ name: "우유", cycleDays: 8, quantity: 1, sizeValue: 2, sizeUnit: "l" });
+  assert(milk2L > 8 && milk2L <= 24, "우유 2L는 1L(8일)보다 오래 감 (got " + milk2L + ")");
+
+  // 우유 2팩 × 1L == 1팩 × 2L 동일 총량 → 동일 유효 주기
+  var milk2x1L = computeEffectiveCycleDays({ name: "우유", cycleDays: 8, quantity: 2, sizeValue: 1, sizeUnit: "l" });
+  assert(milk2x1L === milk2L, "2×1L과 1×2L은 동일 유효 주기 (" + milk2x1L + " === " + milk2L + ")");
+
+  // 소용량(우유 250ml = 0.25x) → 하한 0.4x 클램프 적용 (8 * 0.4 = 3일)
+  var milkSmall = computeEffectiveCycleDays({ name: "우유", cycleDays: 8, quantity: 1, sizeValue: 250, sizeUnit: "ml" });
+  assert(milkSmall >= 3 && milkSmall < 8, "소용량 우유 250ml → 하한 클램프 (got " + milkSmall + ")");
+
+  // OCR 오인식 방어: 우유 50 gal (비정상 초대형) → 상한 3.0x 클램프 (8 * 3 = 24일)
+  var milkHuge = computeEffectiveCycleDays({ name: "우유", cycleDays: 8, quantity: 1, sizeValue: 50, sizeUnit: "gal" });
+  assert(milkHuge === 24, "OCR 폭주 방어 3.0x 클램프 (got " + milkHuge + ")");
+
+  // 크기 미표기 + 수량 2개 → quantity^0.85 스케일 적용
+  var tofu2 = computeEffectiveCycleDays({ name: "두부", cycleDays: 8, quantity: 2 });
+  assert(tofu2 > 8 && tofu2 <= 16, "크기 미표기 2개 구매 → 유효 주기 증가 (got " + tofu2 + ")");
+
+  // 단위군 불일치(baseline은 volume_ml인데 size가 weight_g) → 깨지지 않고 quantity 기반 안전 폴백
+  var mismatch = computeEffectiveCycleDays({
+    name: "우유", cycleDays: 8, quantity: 1,
+    sizeValue: 500, sizeUnit: "g",
+    baselineSizeAmount: 1000, baselineSizeGroup: "volume_ml"
+  });
+  assert(mismatch === 8, "단위군 불일치 시 크래시 없이 안전 폴백 (got " + mismatch + ")");
+
+  // 패키지 배지 텍스트
+  assert(formatPackageBadge({ quantity: 2, sizeValue: 16, sizeUnit: "oz" }) === "2 × 16 oz", "배지: 2 × 16 oz");
+  assert(formatPackageBadge({ quantity: 1, sizeValue: 1.89, sizeUnit: "l" }) === "1.89 L", "배지: 1.89 L");
+  assert(formatPackageBadge({ quantity: 3 }) === "3개", "배지: 3개");
+  assert(formatPackageBadge({ quantity: 1 }) === "", "배지: 단일 기본 → 빈 문자열");
+
+  // 대용량(scale=2.0) 구매 후 16일 만에 재구매 → 1x 정규화 간격 8일로 학습해 8일 유지
+  assert(updateCycleDaysForPurchase(8, 16, 2.0) === 8, "대용량 보정 EB 학습: 16일/2.0x = 8일 유지");
+});
+
+// ============================================================
+describe("evaluateItemAtDate & predictInventory — UI 독립 예측 파사드", function () {
+  var evaluateItemAtDate = NuvoriModel.evaluateItemAtDate;
+  var predictInventory = NuvoriModel.predictInventory;
+
+  var items = [
+    {
+      id: "i1", name: "우유", price: 5.50, lastStore: "Trader Joe's",
+      lastPurchaseDate: "2026-11-20", quantity: 1, sizeValue: 1, sizeUnit: "l",
+      cycleDays: 8, manualNeedToBuy: false
+    },
+    {
+      id: "i2", name: "대용량 우유", price: 8.99, lastStore: "Costco",
+      lastPurchaseDate: "2026-11-20", quantity: 1, sizeValue: 2, sizeUnit: "l",
+      cycleDays: 8, manualNeedToBuy: false
+    },
+    {
+      id: "i3", name: "시금치", price: 3.00, lastStore: "Trader Joe's",
+      lastPurchaseDate: "2026-11-27", quantity: 1, sizeValue: 200, sizeUnit: "g",
+      cycleDays: 5, manualNeedToBuy: false
+    }
+  ];
+  var receipts = [
+    { id: "r1", storeName: "Trader Joe's", purchaseDate: "2026-11-20", addedItemIds: ["i1"], items: [{ id: "i1", name: "우유", price: 5.50 }] }
+  ];
+
+  // 기준일 2026-11-29 (9일 경과): 1L 우유(유효 8일)는 부족, 2L 대용량 우유(유효 14일)는 아직 충분!
+  var ev1 = evaluateItemAtDate(items[0], { todayIso: "2026-11-29", dayOffset: 0 });
+  var ev2 = evaluateItemAtDate(items[1], { todayIso: "2026-11-29", dayOffset: 0 });
+  assert(ev1.elapsed === 9 && ev1.isShort === true && ev1.status === "short", "1L 우유 9일 경과 → 부족");
+  assert(ev2.elapsed === 9 && ev2.isShort === false && ev2.status === "ok", "2L 대용량 우유 9일 경과 → 아직 충분");
+
+  var summary = predictInventory(items, receipts, { todayIso: "2026-11-29", dayOffset: 0 });
+  assert(summary.totalCount === 3, "전체 3개");
+  assert(summary.toBuyCount === 1 && summary.shortEntries[0].item.id === "i1", "부족 1개(i1)");
+  assert(summary.okCount === 2, "충분 2개(i2, i3)");
+  assert(approxEq(summary.savedMoney, 11.99, 1e-6), "절약액 = 8.99 + 3.00 = 11.99");
+  assert(approxEq(summary.estimatedBuyCost, 5.50, 1e-6), "예상 구매액 = 5.50");
+  assert(summary.useSoonEntries.length === 2, "useSoon 대상 2개(유효주기<=14)");
+  assert(summary.useSoonEntries[0].item.id === "i2" || summary.useSoonEntries[0].item.id === "i3", "useSoon 정렬 완료");
+  assert(summary.shortEntries[0].receiptCount === 1, "i1 근거 영수증 1건");
+});
+
+// ============================================================
 console.log("========================================");
 console.log("총 " + (passed + failed) + " assertions — 통과 " + passed + ", 실패 " + failed);
 if (failed > 0) {

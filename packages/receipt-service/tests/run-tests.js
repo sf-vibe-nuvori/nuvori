@@ -1,0 +1,163 @@
+/*
+ * Nuvori Receipt Service 단위 테스트
+ * 실행: node packages/receipt-service/tests/run-tests.js
+ */
+"use strict";
+
+if (typeof globalThis.window === "undefined") {
+  globalThis.window = globalThis;
+}
+
+var model = require("../../../model/hsmm-engine.js");
+var storeLib = require("../../store/inventory-store.js");
+var receiptService = require("../receipt-service.js");
+
+var passed = 0;
+var failed = 0;
+
+function assert(cond, msg) {
+  if (cond) passed++;
+  else {
+    failed++;
+    console.error("  FAIL: " + msg);
+  }
+}
+
+function describe(name, fn) {
+  var bp = passed, bf = failed;
+  console.log(name);
+  fn();
+  console.log("  -> " + (failed === bf ? "OK" : "FAIL") + " (" + (passed - bp) + " assertions)\n");
+}
+
+async function runAll() {
+  describe("노이즈 필터링 & Draft 정규화 (quantity/size 보존)", function () {
+    assert(receiptService.isNonGroceryNoise("SALES TAX") === true, "TAX 제외");
+    assert(receiptService.isNonGroceryNoise("BAG FEE") === true, "BAG FEE 제외");
+    assert(receiptService.isNonGroceryNoise("부가세") === true, "부가세 제외");
+    assert(receiptService.isNonGroceryNoise("유기농 우유") === false, "식료품 통과");
+
+    var draft = receiptService.createDraftFromOcr({
+      storeName: "Trader Joe's",
+      purchaseDate: "2026-11-28",
+      items: [
+        { name: "유기농 우유", price: 5.99, quantity: 2, sizeValue: 64, sizeUnit: "fl oz", cycleDays: 8 },
+        { name: "BAG FEE", price: 0.10, quantity: 1, cycleDays: 10 },
+        { name: "시금치", price: 2.99, quantity: 1, sizeValue: 10, sizeUnit: "OZ", cycleDays: 5 }
+      ]
+    }, "2026-11-29");
+
+    assert(draft.items.length === 2, "노이즈 1건 제거되어 2개 유지");
+    assert(draft.items[0].quantity === 2, "quantity=2 보존");
+    assert(draft.items[0].sizeValue === 64 && draft.items[0].sizeUnit === "fl_oz", "64 fl_oz 보존");
+    assert(draft.items[0].cycleDaysManual === false, "OCR 기본값은 cycleDaysManual=false");
+    assert(draft.items[1].sizeValue === 10 && draft.items[1].sizeUnit === "oz", "10 oz 정규화");
+  });
+
+  describe("commitDraftToDomainState — 신규 등록, 중복 방지, EB 주기 학습(데드코드 버그 수정), 리버트", function () {
+    // 1) 첫 영수증 등록 (2026-11-10, 우유 1L 1팩, 초기 cycleDays=8)
+    var s0 = { items: [], receipts: [] };
+    var d1 = receiptService.createDraftFromOcr({
+      storeName: "Trader Joe's",
+      purchaseDate: "2026-11-10",
+      items: [{ name: "우유", price: 4.50, quantity: 1, sizeValue: 1, sizeUnit: "l", cycleDays: 8 }]
+    }, "2026-11-29");
+
+    var c1 = receiptService.commitDraftToDomainState(s0, d1, {
+      model: model, storeLib: storeLib, todayIso: "2026-11-29", dayOffset: 0, nowMs: 1000
+    });
+    assert(c1.ok === true, "첫 영수증 커밋 성공");
+    assert(c1.nextState.items.length === 1 && c1.nextState.receipts.length === 1, "아이템 1, 영수증 1");
+    assert(c1.nextState.items[0].baselineSizeAmount === 1000 && c1.nextState.items[0].baselineSizeGroup === "volume_ml",
+      "첫 구매 기준량 1000ml 자동 초기화");
+
+    // 2) 동일 상점·동일 날짜 중복 영수증 가드
+    var dup = receiptService.commitDraftToDomainState(c1.nextState, d1, {
+      model: model, storeLib: storeLib, todayIso: "2026-11-29", dayOffset: 0, nowMs: 1001
+    });
+    assert(dup.ok === false && dup.errorCode === "DUPLICATE_RECEIPT", "중복 영수증 차단");
+
+    // 3) 18일 뒤(2026-11-28) 재구매 — OCR이 기본값 cycleDays=8을 줘도 cycleDaysManual=false 이므로 EB 학습 실행!
+    //    0.7 * 8 + 0.3 * 18 = 5.6 + 5.4 = 11일!
+    var d2 = receiptService.createDraftFromOcr({
+      storeName: "Trader Joe's",
+      purchaseDate: "2026-11-28",
+      items: [{ name: "우유", price: 4.99, quantity: 2, sizeValue: 1, sizeUnit: "l", cycleDays: 8 }]
+    }, "2026-11-29");
+
+    var c2 = receiptService.commitDraftToDomainState(c1.nextState, d2, {
+      model: model, storeLib: storeLib, todayIso: "2026-11-29", dayOffset: 0, nowMs: 2000
+    });
+    assert(c2.ok === true, "두 번째 영수증 커밋 성공");
+    assert(c2.nextState.items.length === 1, "기존 우유 품목 병합");
+    assert(c2.nextState.items[0].cycleDays === 11,
+      "EB 학습 정상 작동 (8 → 11일, 데드코드 버그 수정 확인, got " + c2.nextState.items[0].cycleDays + ")");
+    assert(c2.nextState.items[0].quantity === 2, "최근 구매 수량 2 반영");
+
+    // 4) 사용자가 수동으로 cycleDays=5 지정 시(cycleDaysManual=true) → 수동값 우선
+    var d3 = receiptService.createDraftFromOcr({
+      storeName: "H-Mart",
+      purchaseDate: "2026-11-29",
+      items: [{ name: "우유", price: 5.20, quantity: 1, sizeValue: 1, sizeUnit: "l", cycleDays: 5, cycleDaysManual: true }]
+    }, "2026-11-29");
+    var c3 = receiptService.commitDraftToDomainState(c2.nextState, d3, {
+      model: model, storeLib: storeLib, todayIso: "2026-11-29", dayOffset: 0, nowMs: 3000
+    });
+    assert(c3.ok === true && c3.nextState.items[0].cycleDays === 5 && c3.nextState.items[0].cycleDaysManual === true,
+      "수동 수정 cycleDays=5 우선 적용");
+
+    // 5) c3 영수증 Revert → c2 상태(cycleDays=11, quantity=2, lastStore=Trader Joe's) 완전 복원
+    var rev = receiptService.revertReceiptFromDomainState(c3.nextState, c3.receipt.id);
+    assert(rev.ok === true, "영수증 리버트 성공");
+    assert(rev.nextState.receipts.length === 2, "영수증 2건으로 복원");
+    assert(rev.nextState.items[0].cycleDays === 11 && rev.nextState.items[0].quantity === 2 && rev.nextState.items[0].lastStore === "Trader Joe's",
+      "prevItemMap 스냅샷 완벽 복원");
+  });
+
+  // 6) 비동기 OCR 서비스 테스트
+  var bp = passed, bf = failed;
+  console.log("parseReceiptFromBase64 — 비동기 OCR 정상/비식료품/오류 처리");
+  var okRes = await receiptService.parseReceiptFromBase64({
+    imageBase64: "abc",
+    todayIso: "2026-11-29",
+    apiClient: {
+      parseReceipt: async function () {
+        return {
+          isValidGroceryReceipt: true,
+          reason: "",
+          storeName: "Costco",
+          purchaseDate: "2026-11-28",
+          items: [{ name: "계란", price: 7.99, quantity: 1, sizeValue: 24, sizeUnit: "ea", cycleDays: 12 }]
+        };
+      }
+    }
+  });
+  assert(okRes.ok === true && okRes.status === "parsed" && okRes.draft.items[0].sizeValue === 24, "정상 파싱 결과 반환");
+
+  var invalidRes = await receiptService.parseReceiptFromBase64({
+    imageBase64: "abc",
+    todayIso: "2026-11-29",
+    apiClient: {
+      parseReceipt: async function () {
+        return { isValidGroceryReceipt: false, reason: "주유소 영수증입니다", storeName: "", purchaseDate: "2026-11-29", items: [] };
+      }
+    }
+  });
+  assert(invalidRes.ok === false && invalidRes.status === "invalid_receipt", "비식료품 영수증 구분");
+
+  var errRes = await receiptService.parseReceiptFromBase64({
+    imageBase64: "abc",
+    todayIso: "2026-11-29",
+    apiClient: {
+      parseReceipt: async function () { throw new Error("API key not valid"); }
+    }
+  });
+  assert(errRes.ok === false && errRes.status === "error" && errRes.needsApiKeyRetry === true, "API 키 오류 진단 플래그");
+  console.log("  -> " + (failed === bf ? "OK" : "FAIL") + " (" + (passed - bp) + " assertions)\n");
+
+  console.log("========================================");
+  console.log("총 " + (passed + failed) + " assertions — 통과 " + passed + ", 실패 " + failed);
+  if (failed > 0) process.exit(1);
+}
+
+runAll();
