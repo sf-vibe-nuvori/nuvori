@@ -1,113 +1,69 @@
-# localStorage ↔ Supabase 매핑 문서
+# localStorage ↔ 원격 Supabase 매핑 문서
 
-`nuvori_poc_state_v2`(localStorage)와 `db/migrations/0001_init.sql`(초안) 간 필드 매핑.
-계약의 진실의 원천은 `contracts/inventory-state.schema.json`이다.
+`nuvori_poc_state_v2`(localStorage)와 **실제 원격 Supabase 스키마**(`vapzxslqrcvuuyfmpljy` + `db/migrations/0003_add_size_hsmm_and_upsert_rpcs.sql`) 간 필드 매핑.
+계약의 진실의 원천은 `contracts/inventory-state.schema.json`과 `contracts/receipt-ocr.schema.json`이다.
 
-작성 기준: web/index.html의 `saveState()` / `loadInitialState()` / 영수증 커밋 로직 (2026-11-25 시점).
+> ⚠️ 구 초안 `db/migrations/0001_init.sql`(`public.items` 기반)은 원격 DB와 구조가 달라 적용하지 않는다.
 
 ## 0. 전체 구조 대응
 
-| localStorage (state)         | DB                              | 비고 |
-|------------------------------|---------------------------------|------|
-| `items[]`                    | `public.items`                  | 1행 = 1 아이템 |
-| `receipts[]`                 | `public.receipts` + `public.receipt_items` | 헤더/라인 분리 |
-| `subMode`, `recipeMode`, `dayOffset` | **마이그레이션 대상 아님** | 클라이언트 UI 세션 상태. 필요 시 향후 user_settings 테이블 |
-| `activeTab`, `pendingReceipt` | 저장 안 됨 (saveState가 제외)  | 계약에도 없음 |
+| 도메인 상태 (계약) | 원격 Supabase 테이블 | 비고 |
+| :--- | :--- | :--- |
+| `items[]` | `public.inventory_items` + `public.ingredients` | `ingredient_id NOT NULL` → `ensure_ingredient()` RPC로 확보 |
+| `receipts[]` | `public.receipts` + `public.stores` | `store_id` → `ensure_store()` RPC로 확보, `store_name` 보조 저장 |
+| `receipts[].items[]` | `public.receipt_items` | `raw_name`, `quantity`, `unit`, `size_value`, `size_unit`, `total_price`, `cycle_days`, `line_index` |
+| `subMode`, `recipeMode`, `dayOffset` | **서버 저장 안 함 (localStorage 유지)** | 클라이언트 UI 세션 상태 |
+| `activeTab`, `pendingReceipt` | 저장 안 됨 (메모리 전용) | 세션 임시 상태 |
 
-모든 테이블에 `user_id uuid` 컬럼이 추가된다. 클라이언트가 보내지 않고 **서버가 `auth.uid()`로 주입**한다.
+## 1. `items[]` ↔ `public.inventory_items` (+ `ingredients`)
 
-## 1. items 매핑
+| 클라이언트 필드 (camelCase) | DB 컬럼 (snake_case) | 타입 / 기본값 | 비고 |
+| :--- | :--- | :--- | :--- |
+| `id` | `client_item_key` | text (nullable, user별 unique) | 기존 localStorage `id`와 1:1 매핑 |
+| `remoteId` | `id` | uuid (`gen_random_uuid()`) | DB PK |
+| `name` | `ingredients.name` (via `ingredient_id`) | bigint FK NOT NULL | `ensure_ingredient()` RPC 사용 |
+| `quantity` | `quantity` | numeric NOT NULL default `1` | 최근 구매 수량 (팩/개수) |
+| `sizeValue` | `size_value` | numeric(10,3) nullable | 1개당 용량/중량 (예: `16`, `1.89`) |
+| `sizeUnit` | `size_unit` | text nullable | `g`/`kg`/`oz`/`lb`/`ml`/`l`/`fl_oz`/`gal`/`ea`/`pack`/`bunch` |
+| `baselineSizeAmount` | `baseline_size_amount` | numeric(12,3) nullable | 기준 패키지 표준 환산량 (`g`/`ml`/`ea`) |
+| `baselineSizeGroup` | `baseline_size_group` | text nullable | `weight_g`/`volume_ml`/`count` |
+| `cycleDays` | `cycle_days` | integer NOT NULL default `10` | 3-State HSMM 기준 패키지(1x) 소비주기 |
+| `cycleDaysManual` | `cycle_days_manual` | boolean NOT NULL default `false` | 수동 수정 여부 (false면 재구매 시 EB 학습) |
+| `price` | `last_price` | numeric(10,2) NOT NULL default `0` | 마지막 구매가 |
+| `lastStore` | `last_store` | text nullable | 마지막 구매 상점명 |
+| `lastPurchaseDate` | `purchased_at` | timestamptz NOT NULL | **절대일 진실의 원천** (`YYYY-MM-DDT00:00:00Z`) |
+| `storageLocation` | `location` | `storage_location` default `'fridge'` | `'fridge'` / `'freezer'` / `'pantry'` |
+| `manualNeedToBuy` | `manual_need_to_buy` | boolean NOT NULL default `false` | 수동 구매 플래그 |
+| `isManuallyAdded` | `is_manually_added` | boolean NOT NULL default `false` | 직접 추가 여부 |
+| `checkedForOrder` | `checked_for_order` | boolean NOT NULL default `true` | 주문 체크 여부 |
+| `thumbKey` | `thumb_key` | text nullable | 아이콘/썸네일 키 |
+| `boughtDay` | **컬럼 없음** | — | 로드 시 `dayOffset - daysBetween(lastPurchaseDate, today)`로 파생 |
 
-| localStorage (camelCase) | DB 컬럼 (snake_case)     | 타입           | 비고 |
-|--------------------------|--------------------------|----------------|------|
-| `id`                     | `id`                     | text           | 클라이언트 생성. PK는 `(user_id, id)` 복합키 — 기본 프리셋 id("eggs" 등)가 사용자 간 충돌하므로 id 단독 유일이 아님 |
-| `thumbKey`               | `thumb_key`              | text nullable  | ITEM_IMAGES 키 |
-| `name`                   | `name`                   | text NOT NULL  | |
-| `price`                   | `price`                  | numeric(10,2) NOT NULL | |
-| `lastStore`              | `last_store`             | text nullable  | |
-| `lastPurchaseDate`       | `last_purchase_date`     | date nullable  | **절대일 — DB 진실의 원천** |
-| `cycleDays`              | `cycle_days`             | int NOT NULL, ≥1 | 3-State HSMM 소비주기 |
-| `boughtDay`              | **컬럼 없음**            | —              | 파생값. 아래 §3 참조 |
-| `manualNeedToBuy`        | `manual_need_to_buy`     | bool default false | |
-| `isManuallyAdded`        | `is_manually_added`      | bool default false | |
-| `checkedForOrder`        | `checked_for_order`      | bool default false | |
-| —                        | `created_at` / `updated_at` | timestamptz  | DB 관리, `set_updated_at()` 트리거 |
+## 2. `receipts[]` ↔ `public.receipts` + `public.receipt_items`
 
-## 2. receipts 매핑
+### `public.receipts`
+| 클라이언트 필드 | DB 컬럼 | 비고 |
+| :--- | :--- | :--- |
+| `id` | `client_receipt_key` (PK는 `id uuid`) | localStorage id 보존 및 멱등 동기화 키 |
+| `storeName` | `store_name` + `store_id` (via `ensure_store()`) | `stores` FK + 원본 표시명 |
+| `purchaseDate` | `purchased_at` (`timestamptz`) | `YYYY-MM-DD` ↔ ISO 날짜 변환 |
+| 합계 금액 | `total_amount` (`numeric`) | 라인 `price` 합계 |
+| `addedItemIds`, `prevItemMap` | `undo_snapshot` (`jsonb`) | `{ addedItemIds: [...], prevItemMap: {...} }` |
 
-| localStorage              | DB                              | 비고 |
-|---------------------------|---------------------------------|------|
-| `id`                      | `receipts.id`                   | "rcpt_..." 클라이언트 생성. PK `(user_id, id)` |
-| `storeName`               | `receipts.store_name`           | NOT NULL |
-| `purchaseDate`            | `receipts.purchase_date`        | date NOT NULL, 절대일 (이미 계약이 절대일 사용) |
-| `addedItemIds[]`          | `receipts.added_item_ids` (jsonb) | 배열 그대로 jsonb 저장. items.id로의 참조 무결성은 DB가 강제하지 않음 (삭제된 아이템 id 허용) |
-| `prevItemMap`             | `receipts.prev_item_map` (jsonb) | 아래 §4 참조 |
-| `items[]` (영수증 품목)   | `receipt_items` 행들            | 아래 |
-| —                         | `receipts.created_at`           | DB 관리 |
+### `public.receipt_items`
+| 클라이언트 필드 (`receipts[].items[]`) | DB 컬럼 | 비고 |
+| :--- | :--- | :--- |
+| 배열 순서 | `line_index` (`integer`) | 0-based 라인 순서 |
+| `id` | `client_item_key` (`text`) | 매칭된 인벤토리 클라이언트 키 |
+| `name` | `raw_name` (`text NOT NULL`) + `ingredient_id` | 원문 품목명 + 정규화 재료 FK |
+| `quantity` | `quantity` (`numeric NOT NULL default 1`) | 구매 개수/팩 수 |
+| `sizeValue` | `size_value` (`numeric(10,3)`) | 1개당 용량 수치 |
+| `sizeUnit` | `size_unit` (`text`) + `unit` (`text`) | 표준 단위 (`sizeUnit` 없으면 `unit='ea'`) |
+| `price` | `total_price` (`numeric`) + `unit_price` (`numeric`) | `unit_price = total_price / quantity` |
+| `cycleDays` | `cycle_days` (`integer`) | OCR/사용자 추정 소비주기 |
 
-### receipt_items (영수증 품목 라인)
+## 3. 보안 & RLS 정책 요약
 
-| localStorage (`receipts[].items[]`) | DB 컬럼            | 비고 |
-|-------------------------------------|--------------------|------|
-| 배열 순서                            | `line_index`       | 0-based. 원본 순서 보존용 |
-| `id`                                | `id` (nullable)    | 계약상 선택 필드 |
-| `name`                              | `name` (nullable)  | 계약상 선택 필드 |
-| `price`                             | `price` (nullable) | 계약상 선택 필드 |
-| `cycleDays`                         | `cycle_days` (nullable) | 계약상 선택 필드 |
-
-## 3. boughtDay(상대일) ↔ purchaseDate(절대일) 변환 규칙
-
-web 클라이언트의 기준 식 (web/index.html:944):
-
-```
-boughtDay = dayOffset - daysBetween(purchaseDate, today)
-```
-
-- `dayOffset`: 사용자가 스크럽하는 "현재 시점" 오프셋 (UI 상태, 서버 비저장)
-- `today`: 실제 오늘 날짜
-- 즉 `boughtDay`는 **dayOffset과 실제 today가 둘 다 개입하는 파생값**이어서,
-  DB에 저장하면 두 축이 어느 시점 기준인지 모호해진다. 그래서 DB는 절대일만 저장한다.
-
-### DB → 클라이언트 (로드 시)
-
-```
-lastPurchaseDate = row.last_purchase_date        (그대로)
-boughtDay = dayOffset - daysBetween(lastPurchaseDate, today)   (클라이언트가 계산)
-```
-
-`dayOffset`은 세션 시작 시 0(또는 저장된 UI 값)에서 출발하므로,
-DB 로드 직후의 `boughtDay`는 "오늘 기준 며칠 전에 샀나"가 된다.
-
-### localStorage → DB (마이그레이션 임포트 시)
-
-1. `lastPurchaseDate`가 있으면 그대로 `last_purchase_date`로.
-2. 없으면(구형 데이터) 절대일을 역산:
-   ```
-   last_purchase_date = today - (dayOffset - boughtDay) 일
-   ```
-   (`boughtDay` 식을 today에 대해 풀면 `daysBetween(purchaseDate, today) = dayOffset - boughtDay`)
-3. 영수증의 `purchaseDate`는 이미 절대일이므로 그대로 `purchase_date`로.
-   역산이 필요한 경우는 없음.
-
-## 4. prevItemMap 스냅샷 저장 방침
-
-- `prevItemMap`은 영수증 확정 시 **인벤토리 아이템의 이전 상태 전체를 깊은 복사**해 둔
-  것으로, 영수증 수정/삭제 시 되돌리기(undo)에만 쓰인다 (web/index.html:992-1006, 899).
-- **방침: 정규화하지 않고 `receipts.prev_item_map` jsonb에 원본 그대로 저장한다.**
-  - 계약(`contracts/inventory-state.schema.json`)이 `object` 타입으로 느슨하게 정의하고
-    있어 정규화하면 계약 변경이 필요하다.
-  - undo는 원본 스냅샷을 통째로 복원하는 방식이라 jsonb가 의미론적으로 정확하다.
-  - 타입 테이블(items_prev)로 정규화하면 삭제된 아이템 id·스냅샷 시점 정합성 관리
-    비용만 커진다.
-- 임계점: prevItemMap에 저장된 item id는 **과거 시점의 items를 가리키는 유령 참조**가 될
-  수 있다(undo 후 재확정 등). 조회 시 존재하지 않는 id는 앱이 무시하는 것을 전제로 한다.
-  스냅샷 데이터 자체는 item 전체 복사본이므로 참조가 깨져도 복원은 가능하다.
-- 스키마가 이 스냅샷 내부 구조를 강제하지 않는 것은 의도된 설계다 (계약 변경 제안 §2 참조).
-
-## 5. 마이그레이션 임포트 절차 (개요)
-
-1. 사용자 인증(Supabase Auth) 연동 후 `auth.uid()` 확보.
-2. localStorage 전체를 클라이언트에서 읽어 서버 함수(또는 service_role 엔드포인트)로 전송.
-3. §3 규칙으로 절대일 확정 → `items` upsert (on conflict `(user_id, id)`).
-4. `receipts` + `receipt_items` 삽입 (라인 순서 = 원본 배열 순서).
-5. 검증: item 수, 영수증 수, 라인 수 대조 후 localStorage는 삭제하지 않고 백업 키로 이동.
+- `inventory_items`, `receipts`, `receipt_items`, `inventory_events`: 기존 `auth.uid()` 기반 본인 행 전용 RLS 유지.
+- `stores`, `ingredients`: 공용 마스터 테이블이므로 **직접 `INSERT` RLS는 닫아두고**, `0003` 마이그레이션의 `ensure_store()` / `ensure_ingredient()` (`SECURITY DEFINER`, `SET search_path = ''`, `authenticated` 전용) RPC로만 안전하게 생성한다.
+- **무중단 폴백**: `0003` 마이그레이션이 아직 원격 DB에 적용되지 않은 상태에서 클라이언트가 접속해도, `SupabaseAdapter`가 스키마/RPC 누락 에러(`42P01`, `42703`, `PGRST204`, `PGRST205`, `42883`)를 감지하면 크래시 대신 `LocalStorageAdapter`로 안전하게 degrade한다.
