@@ -95,10 +95,16 @@ export function normalizeParsedPayload(parsed, fallbackDate) {
             rawCycleDays: Number.isFinite(cycleNum) && cycleNum >= 1 ? Math.round(cycleNum) : null
           });
 
+          // OCR 환각 방어: 중량(예: 200g, 300g)이나 상품코드가 quantity로 오인식된 경우(20 초과) 1로 안전 보정
+          const safeQuantity =
+            Number.isFinite(qtyNum) && qtyNum >= 1 && qtyNum <= 20
+              ? Math.round(qtyNum)
+              : 1;
+
           return {
             name,
             price: Number.isFinite(priceNum) && priceNum >= 0 ? Math.round(priceNum * 100) / 100 : 0,
-            quantity: Number.isFinite(qtyNum) && qtyNum >= 1 ? Math.round(qtyNum) : 1,
+            quantity: safeQuantity,
             sizeValue: validSizeValue,
             sizeUnit: validSizeValue !== null ? sizeUnit : null,
             categoryCode: prior.categoryCode,
@@ -187,7 +193,7 @@ export default async (req) => {
       "   - 주의 2 (수량/중량 행 병합): '2 @ $1.99' 또는 '1.45 lb @ $2.99/lb' 같은 단가 보조 행은 별도 품목으로 분리하지 말고 해당 품목의 최종 결제 금액(price) 하나로 합치세요.\n" +
       "   - 주의 3 (비식품 제외): 쇼핑백/봉투값(BAG FEE), 공병보증금(CRV/DEPOSIT), 세금(TAX), 소계(SUBTOTAL), 합계(TOTAL), 할인(DISCOUNT/SAVINGS), 카드결제 내역은 절대 포함하지 마세요.\n" +
       "   - price: 해당 품목의 최종 금액(숫자, 원화 영수증이면 1350으로 나눈 달러 환산 소수점 둘째자리 값).\n" +
-      "   - quantity: 구매 개수/팩 수(양의 정수, 기본 1). 예: '2 @ $3.99'면 quantity=2, '1.45 lb' 무게 판매 단일 품목이면 quantity=1.\n" +
+      "   - quantity: 영수증에서 실제로 결제한 팩/개수(1~20 사이의 정수, 대부분 1). 예: '2 @ $3.99'면 quantity=2, '1.45 lb' 무게 판매 단일 품목이면 quantity=1. 품목명에 적힌 중량(예: 200g, 300g, 500ml)이나 1팩 내부 입수(예: 12구, 5입)는 절대 quantity가 아니라 sizeValue/sizeUnit에 넣으세요.\n" +
       "   - sizeValue: 영수증에 명시된 1개당 용량/중량 숫자(예: '16 oz'→16, '1.89L'→1.89, '1.45 lb'→1.45, '12ct'→12). 영수증에 용량/무게 표기가 전혀 없으면 null.\n" +
       "   - sizeUnit: sizeValue의 표준 단위. 반드시 ['g','kg','oz','lb','ml','l','fl_oz','gal','ea','pack','bunch'] 중 하나를 선택하고, sizeValue가 null이면 null.\n" +
       "   - categoryCode: 가장 알맞은 표준 식품 카테고리 코드 1개 선택 (예: 꼬들무·단무지·장아찌·피클='pickled_banchan', 김치='kimchi_fermented', 나물·조림·젓갈·게장='fresh_banchan_namul', 어묵·맛살='fish_cake_surimi', 두부='tofu_soy_curd', 우유·두유='milk_fresh_dairy', 계란='eggs', 잎채소='leafy_greens', 라면='instant_noodles_ramen', 냉동만두='frozen_dumplings_meals', 참치캔·스팸='canned_fish_meat', 간장·굴소스·양념소스='liquid_condiments_sauces', 고추장·된장='korean_pastes_jang', 식용유·올리브유='cooking_oil', 해당 없음='other_grocery').\n" +
