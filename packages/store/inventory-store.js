@@ -17,9 +17,14 @@
   "use strict";
 
   var DEFAULT_STORAGE_KEY = "nuvori_poc_state_v2";
+  var RECEIPT_BUCKET = "receipts";
+  var MAX_RECEIPT_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MB (matches 0004 bucket limit)
   var ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
   var VALID_SUB_MODES = ["inventory", "buy", "receipt", "chat"];
   var VALID_LOCATIONS = ["fridge", "freezer", "pantry"];
+  var SAFE_IMAGE_PATH_RE = /^[a-zA-Z0-9-]{8,64}\/[a-zA-Z0-9_-]{8,128}\.(jpg|jpeg|png|webp)$/;
+  var SAFE_FILENAME_RE = /^[a-zA-Z0-9_-]{8,128}\.(jpg|jpeg|png|webp)$/;
+  var HTTPS_URL_RE = /^https:\/\//i;
 
   // 예전 버전이 첫 실행 때 넣던 데모 품목/영수증만 정확히 제거한다 (사용자 실데이터 보호)
   var LEGACY_DEMO_ITEMS = [
@@ -44,6 +49,102 @@
 
   function deepClone(obj) {
     try { return JSON.parse(JSON.stringify(obj)); } catch (_) { return obj; }
+  }
+
+  function sanitizeImagePath(rawPath) {
+    if (typeof rawPath !== "string") return null;
+    var trimmed = rawPath.trim();
+    if (!trimmed || trimmed.indexOf("..") !== -1 || trimmed.indexOf("\\") !== -1) return null;
+    return SAFE_IMAGE_PATH_RE.test(trimmed) ? trimmed : null;
+  }
+
+  function isOwnedReceiptImagePath(imagePath, userId) {
+    var clean = sanitizeImagePath(imagePath);
+    if (!clean || typeof userId !== "string" || userId.length < 8) return false;
+    var prefix = userId + "/";
+    if (clean.indexOf(prefix) !== 0) return false;
+    var fileName = clean.slice(prefix.length);
+    return fileName.indexOf("/") === -1 && SAFE_FILENAME_RE.test(fileName);
+  }
+
+  function clampNumeric(value, maxAbs, decimals) {
+    if (value === null || value === undefined || value === "") return null;
+    var n = Number(value);
+    if (!isFinite(n) || n < 0) return null;
+    var capped = Math.min(n, maxAbs);
+    var factor = Math.pow(10, decimals || 0);
+    return Math.round(capped * factor) / factor;
+  }
+
+  function extractErrorSummary(err) {
+    if (!err) return { code: "", message: "unknown error" };
+    var code = String(err.code || err.statusCode || err.status || "").slice(0, 40);
+    var msg = String(err.message || err.error_description || err.error || "unknown error").slice(0, 180);
+    return { code: code, message: msg };
+  }
+
+  function isBucketMissingError(err) {
+    if (!err) return false;
+    var status = String(err.statusCode || err.status || "");
+    var msg = String(err.message || err.error || "");
+    return status === "404" || /NoSuchBucket|Bucket not found|not_found/i.test(msg);
+  }
+
+  function generateRandomHex(byteLength) {
+    var len = byteLength || 16;
+    if (typeof globalThis !== "undefined" && globalThis.crypto && typeof globalThis.crypto.getRandomValues === "function") {
+      var arr = new Uint8Array(len);
+      globalThis.crypto.getRandomValues(arr);
+      var hex = "";
+      for (var i = 0; i < arr.length; i++) {
+        var h = arr[i].toString(16);
+        hex += h.length < 2 ? ("0" + h) : h;
+      }
+      return hex;
+    }
+    if (typeof require === "function") {
+      var nodeCrypto = require("crypto");
+      return nodeCrypto.randomBytes(len).toString("hex");
+    }
+    throw new Error("Cryptographic RNG unavailable");
+  }
+
+  function decodeBase64ToBytes(rawBase64) {
+    if (typeof rawBase64 !== "string") return null;
+    var cleaned = rawBase64.trim();
+    var commaIdx = cleaned.indexOf(",");
+    if (cleaned.indexOf("data:") === 0 && commaIdx !== -1) {
+      cleaned = cleaned.slice(commaIdx + 1);
+    }
+    cleaned = cleaned.replace(/\s+/g, "");
+    if (!cleaned || !/^[A-Za-z0-9+/=]+$/.test(cleaned)) return null;
+    try {
+      if (typeof atob === "function") {
+        var bin = atob(cleaned);
+        var bytes = new Uint8Array(bin.length);
+        for (var i = 0; i < bin.length; i++) {
+          bytes[i] = bin.charCodeAt(i);
+        }
+        return bytes;
+      }
+      if (typeof Buffer !== "undefined") {
+        var buf = Buffer.from(cleaned, "base64");
+        return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+      }
+    } catch (_) {
+      return null;
+    }
+    return null;
+  }
+
+  function isValidJpegBytes(bytes) {
+    return Boolean(
+      bytes &&
+      bytes.length >= 4 &&
+      bytes[0] === 0xff &&
+      bytes[1] === 0xd8 &&
+      bytes[2] === 0xff
+    );
   }
 
   function getTodayIso() {
@@ -240,6 +341,7 @@
       remoteId: (typeof receipt.remoteId === "string" && receipt.remoteId) ? receipt.remoteId : null,
       storeName: storeName,
       purchaseDate: purchaseDate,
+      imagePath: sanitizeImagePath(receipt.imagePath),
       addedItemIds: Array.isArray(receipt.addedItemIds)
         ? receipt.addedItemIds.filter(function (x) { return typeof x === "string"; })
         : [],
@@ -366,6 +468,15 @@
       return { client: client, userId: userId };
     }
 
+    function hasAuthSession() {
+      return Boolean(getAuthContext());
+    }
+
+    function getAuthUserId() {
+      var ctx = getAuthContext();
+      return ctx ? ctx.userId : null;
+    }
+
     function loadDomainState(dayOffset, todayIso) {
       var ctx = getAuthContext();
       if (!ctx) return Promise.resolve({ ok: false, schemaMissing: false, state: null });
@@ -387,7 +498,7 @@
       var receiptsQuery = ctx.client
         .from("receipts")
         .select(
-          "id, client_receipt_key, store_name, purchased_at, total_amount, undo_snapshot, " +
+          "id, client_receipt_key, store_name, purchased_at, total_amount, image_path, undo_snapshot, " +
           "stores ( id, name ), " +
           "receipt_items ( id, client_item_key, raw_name, quantity, unit, size_value, size_unit, total_price, cycle_days, line_index )"
         )
@@ -398,10 +509,26 @@
         var itemsRes = results[0];
         var rcptsRes = results[1];
         if (itemsRes.error) {
-          return { ok: false, schemaMissing: isSchemaMissingError(itemsRes.error), error: itemsRes.error, state: null };
+          var s1 = extractErrorSummary(itemsRes.error);
+          return {
+            ok: false,
+            schemaMissing: isSchemaMissingError(itemsRes.error),
+            error: itemsRes.error,
+            errorCode: s1.code,
+            errorMessage: s1.message,
+            state: null
+          };
         }
         if (rcptsRes.error) {
-          return { ok: false, schemaMissing: isSchemaMissingError(rcptsRes.error), error: rcptsRes.error, state: null };
+          var s2 = extractErrorSummary(rcptsRes.error);
+          return {
+            ok: false,
+            schemaMissing: isSchemaMissingError(rcptsRes.error),
+            error: rcptsRes.error,
+            errorCode: s2.code,
+            errorMessage: s2.message,
+            state: null
+          };
         }
 
         var mappedItems = (itemsRes.data || []).map(function (row, idx) {
@@ -441,6 +568,7 @@
             remoteId: row.id,
             storeName: row.store_name || storeObj.name || "마트",
             purchaseDate: isoDateFromTimestamp(row.purchased_at, refToday),
+            imagePath: sanitizeImagePath(row.image_path),
             addedItemIds: Array.isArray(undo.addedItemIds) ? undo.addedItemIds : [],
             prevItemMap: (undo.prevItemMap && typeof undo.prevItemMap === "object") ? undo.prevItemMap : {},
             items: sortedLines.map(function (line) {
@@ -463,63 +591,94 @@
           state: { items: mappedItems, receipts: mappedReceipts }
         };
       }).catch(function (err) {
-        return { ok: false, schemaMissing: isSchemaMissingError(err), error: err, state: null };
+        var s = extractErrorSummary(err);
+        return {
+          ok: false,
+          schemaMissing: isSchemaMissingError(err),
+          error: err,
+          errorCode: s.code,
+          errorMessage: s.message,
+          state: null
+        };
       });
     }
 
     function ensureStoreId(ctx, storeName, cache) {
-      var trimmed = String(storeName || "").trim();
+      var trimmed = String(storeName || "").trim().slice(0, 120);
       if (!trimmed) return Promise.resolve(null);
       var key = trimmed.toLowerCase();
-      if (cache[key]) return Promise.resolve(cache[key]);
-      return ctx.client.rpc("ensure_store", { p_name: trimmed }).then(function (res) {
-        if (res.error) throw res.error;
-        cache[key] = res.data;
+      if (cache[key]) return cache[key];
+      cache[key] = ctx.client.rpc("ensure_store", { p_name: trimmed }).then(function (res) {
+        if (res.error) {
+          delete cache[key];
+          throw res.error;
+        }
         return res.data;
+      }, function (err) {
+        delete cache[key];
+        throw err;
       });
+      return cache[key];
     }
 
     function ensureIngredientId(ctx, name, unit, shelfLifeDays, cache) {
-      var trimmed = String(name || "").trim();
+      var trimmed = String(name || "").trim().slice(0, 120);
       if (!trimmed) return Promise.resolve(null);
       var key = trimmed.toLowerCase();
-      if (cache[key]) return Promise.resolve(cache[key]);
-      return ctx.client.rpc("ensure_ingredient", {
+      if (cache[key]) return cache[key];
+      cache[key] = ctx.client.rpc("ensure_ingredient", {
         p_name: trimmed,
-        p_default_unit: unit || "ea",
-        p_shelf_life_days: (isFinite(Number(shelfLifeDays)) && Number(shelfLifeDays) >= 1) ? Math.round(Number(shelfLifeDays)) : null
+        p_default_unit: String(unit || "ea").slice(0, 24),
+        p_shelf_life_days: (isFinite(Number(shelfLifeDays)) && Number(shelfLifeDays) >= 1)
+          ? Math.min(3650, Math.round(Number(shelfLifeDays)))
+          : null
       }).then(function (res) {
-        if (res.error) throw res.error;
-        cache[key] = res.data;
+        if (res.error) {
+          delete cache[key];
+          throw res.error;
+        }
+        if (res.data === null || res.data === undefined) {
+          delete cache[key];
+          throw new Error("ensure_ingredient returned empty id");
+        }
         return res.data;
+      }, function (err) {
+        delete cache[key];
+        throw err;
       });
+      return cache[key];
     }
 
+    // SELECT -> UPDATE / INSERT 방식 사용:
+    // 0003의 부분 유니크 인덱스(WHERE client_*_key IS NOT NULL)에서 PostgREST
+    // upsert(onConflict)가 PostgreSQL 42P10으로 실패하는 문제를 근본 차단한다.
     function saveDomainState(domainState, dayOffset, todayIso) {
       var ctx = getAuthContext();
-      if (!ctx) return Promise.resolve({ ok: false, schemaMissing: false });
+      if (!ctx) return Promise.resolve({ ok: false, schemaMissing: false, errorCode: "NO_AUTH", errorMessage: "Not authenticated" });
 
       var normalized = normalizeDomainState(domainState, dayOffset, todayIso || getTodayIso());
       var storeCache = {};
       var ingCache = {};
 
-      // 1) Upsert items & remove deleted items
+      // 1) Sync inventory_items (SELECT existing -> UPDATE matched / INSERT new / DELETE removed)
       var itemPromises = normalized.items.map(function (it) {
         return ensureIngredientId(ctx, it.name, it.sizeUnit || "ea", it.cycleDays, ingCache).then(function (ingredientId) {
+          var safeQty = clampNumeric(it.quantity, 999999, 3);
+          var safePrice = clampNumeric(it.price, 99999999, 2);
           return {
             user_id: ctx.userId,
             client_item_key: it.id,
             ingredient_id: ingredientId,
-            quantity: it.quantity,
+            quantity: (safeQty !== null && safeQty > 0) ? safeQty : 1,
             unit: it.sizeUnit || "ea",
-            size_value: it.sizeValue,
+            size_value: clampNumeric(it.sizeValue, 9999999, 3),
             size_unit: it.sizeUnit,
-            cycle_days: it.cycleDays,
+            cycle_days: Math.max(1, Math.min(3650, Math.round(Number(it.cycleDays) || 10))),
             cycle_days_manual: Boolean(it.cycleDaysManual),
-            baseline_size_amount: it.baselineSizeAmount,
+            baseline_size_amount: clampNumeric(it.baselineSizeAmount, 999999999, 3),
             baseline_size_group: it.baselineSizeGroup,
-            last_price: it.price,
-            last_store: it.lastStore || null,
+            last_price: safePrice !== null ? safePrice : 0,
+            last_store: it.lastStore ? String(it.lastStore).slice(0, 120) : null,
             purchased_at: it.lastPurchaseDate + "T00:00:00Z",
             location: it.storageLocation || "fridge",
             manual_need_to_buy: Boolean(it.manualNeedToBuy),
@@ -532,110 +691,412 @@
 
       return Promise.all(itemPromises).then(function (itemRows) {
         var keepItemKeys = itemRows.map(function (r) { return r.client_item_key; });
-        var upsertItemsPromise = itemRows.length > 0
-          ? ctx.client.from("inventory_items").upsert(itemRows, { onConflict: "user_id,client_item_key" })
-          : Promise.resolve({ error: null });
+        return ctx.client
+          .from("inventory_items")
+          .select("id, client_item_key")
+          .eq("user_id", ctx.userId)
+          .then(function (existingRes) {
+            if (existingRes.error) throw existingRes.error;
+            var existingRows = existingRes.data || [];
+            var existingByKey = {};
+            var existingById = {};
+            for (var i = 0; i < existingRows.length; i++) {
+              var er = existingRows[i];
+              if (er.client_item_key) existingByKey[er.client_item_key] = er.id;
+              if (er.id) existingById[er.id] = er.id;
+            }
 
-        return upsertItemsPromise.then(function (upRes) {
-          if (upRes && upRes.error) throw upRes.error;
-          return ctx.client.from("inventory_items").select("id, client_item_key").eq("user_id", ctx.userId);
-        }).then(function (existingRes) {
-          if (existingRes.error) throw existingRes.error;
-          var staleIds = (existingRes.data || [])
-            .filter(function (row) { return row.client_item_key && keepItemKeys.indexOf(row.client_item_key) === -1; })
-            .map(function (row) { return row.id; });
-          if (staleIds.length === 0) return null;
-          return ctx.client.from("inventory_items").delete().in("id", staleIds).eq("user_id", ctx.userId).then(function (delRes) {
-            if (delRes.error) throw delRes.error;
+            var toUpdate = [];
+            var toInsert = [];
+            for (var j = 0; j < itemRows.length; j++) {
+              var row = itemRows[j];
+              var matchedUuid = existingByKey[row.client_item_key] || existingById[row.client_item_key] || null;
+              if (matchedUuid) {
+                toUpdate.push({ uuid: matchedUuid, row: row });
+              } else {
+                toInsert.push(row);
+              }
+            }
+
+            var writeChain = Promise.resolve();
+            toUpdate.forEach(function (entry) {
+              writeChain = writeChain.then(function () {
+                return ctx.client
+                  .from("inventory_items")
+                  .update(entry.row)
+                  .eq("id", entry.uuid)
+                  .eq("user_id", ctx.userId)
+                  .then(function (updRes) {
+                    if (updRes && updRes.error) throw updRes.error;
+                  });
+              });
+            });
+
+            if (toInsert.length > 0) {
+              writeChain = writeChain.then(function () {
+                return ctx.client
+                  .from("inventory_items")
+                  .insert(toInsert)
+                  .then(function (insRes) {
+                    if (insRes && insRes.error) throw insRes.error;
+                  });
+              });
+            }
+
+            return writeChain.then(function () {
+              var staleIds = existingRows
+                .filter(function (row) {
+                  return row.client_item_key &&
+                    keepItemKeys.indexOf(row.client_item_key) === -1 &&
+                    keepItemKeys.indexOf(row.id) === -1;
+                })
+                .map(function (row) { return row.id; });
+              if (staleIds.length === 0) return null;
+              return ctx.client
+                .from("inventory_items")
+                .delete()
+                .in("id", staleIds)
+                .eq("user_id", ctx.userId)
+                .then(function (delRes) {
+                  if (delRes && delRes.error) throw delRes.error;
+                });
+            });
           });
-        });
       }).then(function () {
-        // 2) Upsert receipts + replace receipt_items lines
-        var receiptChain = Promise.resolve();
+        // 2) Sync receipts + replace receipt_items lines
         var keepReceiptKeys = normalized.receipts.map(function (r) { return r.id; });
 
-        normalized.receipts.forEach(function (rcpt) {
-          receiptChain = receiptChain.then(function () {
-            var totalAmount = rcpt.items.reduce(function (acc, it) { return acc + (Number(it.price) || 0); }, 0);
-            return ensureStoreId(ctx, rcpt.storeName, storeCache).then(function (storeId) {
-              return ctx.client
-                .from("receipts")
-                .upsert({
-                  user_id: ctx.userId,
-                  client_receipt_key: rcpt.id,
-                  store_id: storeId,
-                  store_name: rcpt.storeName,
-                  purchased_at: rcpt.purchaseDate + "T00:00:00Z",
-                  total_amount: Math.round(totalAmount * 100) / 100,
-                  undo_snapshot: {
-                    addedItemIds: rcpt.addedItemIds || [],
-                    prevItemMap: rcpt.prevItemMap || {}
+        return ctx.client
+          .from("receipts")
+          .select("id, client_receipt_key")
+          .eq("user_id", ctx.userId)
+          .then(function (existingRcptsRes) {
+            if (existingRcptsRes.error) throw existingRcptsRes.error;
+            var existingRcpts = existingRcptsRes.data || [];
+            var existingByKey = {};
+            var existingById = {};
+            for (var i = 0; i < existingRcpts.length; i++) {
+              var er = existingRcpts[i];
+              if (er.client_receipt_key) existingByKey[er.client_receipt_key] = er.id;
+              if (er.id) existingById[er.id] = er.id;
+            }
+
+            var receiptChain = Promise.resolve();
+            normalized.receipts.forEach(function (rcpt) {
+              receiptChain = receiptChain.then(function () {
+                var totalAmount = rcpt.items.reduce(function (acc, it) { return acc + (Number(it.price) || 0); }, 0);
+                var safeTotal = clampNumeric(totalAmount, 99999999, 2);
+                var safeImagePath = isOwnedReceiptImagePath(rcpt.imagePath, ctx.userId) ? rcpt.imagePath : null;
+
+                return ensureStoreId(ctx, rcpt.storeName, storeCache).then(function (storeId) {
+                  var rcptPayload = {
+                    user_id: ctx.userId,
+                    client_receipt_key: rcpt.id,
+                    store_id: storeId,
+                    store_name: String(rcpt.storeName || "마트").slice(0, 120),
+                    purchased_at: rcpt.purchaseDate + "T00:00:00Z",
+                    total_amount: safeTotal !== null ? safeTotal : 0,
+                    image_path: safeImagePath,
+                    undo_snapshot: {
+                      addedItemIds: rcpt.addedItemIds || [],
+                      prevItemMap: rcpt.prevItemMap || {}
+                    }
+                  };
+                  var matchedUuid = existingByKey[rcpt.id] || existingById[rcpt.id] || null;
+                  if (matchedUuid) {
+                    return ctx.client
+                      .from("receipts")
+                      .update(rcptPayload)
+                      .eq("id", matchedUuid)
+                      .eq("user_id", ctx.userId)
+                      .select("id")
+                      .single();
                   }
-                }, { onConflict: "user_id,client_receipt_key" })
-                .select("id")
-                .single();
-            }).then(function (rcptRes) {
-              if (rcptRes.error) throw rcptRes.error;
-              var receiptUuid = rcptRes.data.id;
-              return ctx.client.from("receipt_items").delete().eq("receipt_id", receiptUuid).then(function (delLineRes) {
-                if (delLineRes.error) throw delLineRes.error;
-                return Promise.all(rcpt.items.map(function (line, lineIdx) {
-                  return ensureIngredientId(ctx, line.name, line.sizeUnit || "ea", line.cycleDays, ingCache).then(function (ingId) {
-                    var qty = Number(line.quantity) > 0 ? Number(line.quantity) : 1;
-                    var totalP = Number(line.price) || 0;
-                    return {
-                      receipt_id: receiptUuid,
-                      ingredient_id: ingId,
-                      client_item_key: line.id || null,
-                      raw_name: line.name,
-                      quantity: qty,
-                      unit: line.sizeUnit || "ea",
-                      size_value: line.sizeValue,
-                      size_unit: line.sizeUnit,
-                      unit_price: Math.round((totalP / qty) * 100) / 100,
-                      total_price: totalP,
-                      cycle_days: line.cycleDays || null,
-                      line_index: lineIdx
-                    };
+                  return ctx.client
+                    .from("receipts")
+                    .insert(rcptPayload)
+                    .select("id")
+                    .single();
+                }).then(function (rcptRes) {
+                  if (rcptRes.error) throw rcptRes.error;
+                  var receiptUuid = rcptRes.data && rcptRes.data.id;
+                  if (!receiptUuid) throw new Error("receipt write returned empty id");
+                  return ctx.client.from("receipt_items").delete().eq("receipt_id", receiptUuid).then(function (delLineRes) {
+                    if (delLineRes && delLineRes.error) throw delLineRes.error;
+                    return Promise.all(rcpt.items.map(function (line, lineIdx) {
+                      return ensureIngredientId(ctx, line.name, line.sizeUnit || "ea", line.cycleDays, ingCache).then(function (ingId) {
+                        var qty = clampNumeric(line.quantity, 999999, 3);
+                        qty = (qty !== null && qty > 0) ? qty : 1;
+                        var totalP = clampNumeric(line.price, 99999999, 2);
+                        totalP = totalP !== null ? totalP : 0;
+                        var unitP = clampNumeric(totalP / qty, 99999999, 2);
+                        return {
+                          receipt_id: receiptUuid,
+                          ingredient_id: ingId,
+                          client_item_key: line.id || null,
+                          raw_name: String(line.name || "").slice(0, 200),
+                          quantity: qty,
+                          unit: line.sizeUnit || "ea",
+                          size_value: clampNumeric(line.sizeValue, 9999999, 3),
+                          size_unit: line.sizeUnit,
+                          unit_price: unitP !== null ? unitP : 0,
+                          total_price: totalP,
+                          cycle_days: (line.cycleDays && line.cycleDays >= 1) ? Math.min(3650, Math.round(line.cycleDays)) : null,
+                          line_index: lineIdx
+                        };
+                      });
+                    }));
+                  }).then(function (lineRows) {
+                    if (!lineRows.length) return null;
+                    return ctx.client.from("receipt_items").insert(lineRows).then(function (insRes) {
+                      if (insRes && insRes.error) throw insRes.error;
+                    });
                   });
-                }));
-              }).then(function (lineRows) {
-                if (!lineRows.length) return null;
-                return ctx.client.from("receipt_items").insert(lineRows).then(function (insRes) {
-                  if (insRes.error) throw insRes.error;
                 });
               });
             });
-          });
-        });
 
-        return receiptChain.then(function () {
-          return ctx.client.from("receipts").select("id, client_receipt_key").eq("user_id", ctx.userId);
-        }).then(function (existingRcpts) {
-          if (existingRcpts.error) throw existingRcpts.error;
-          var staleRcptIds = (existingRcpts.data || [])
-            .filter(function (row) { return row.client_receipt_key && keepReceiptKeys.indexOf(row.client_receipt_key) === -1; })
-            .map(function (row) { return row.id; });
-          if (staleRcptIds.length === 0) return null;
-          return ctx.client.from("receipts").delete().in("id", staleRcptIds).eq("user_id", ctx.userId).then(function (delRes) {
-            if (delRes.error) throw delRes.error;
+            return receiptChain.then(function () {
+              var staleRcptIds = existingRcpts
+                .filter(function (row) {
+                  return row.client_receipt_key &&
+                    keepReceiptKeys.indexOf(row.client_receipt_key) === -1 &&
+                    keepReceiptKeys.indexOf(row.id) === -1;
+                })
+                .map(function (row) { return row.id; });
+              if (staleRcptIds.length === 0) return null;
+              return ctx.client
+                .from("receipts")
+                .delete()
+                .in("id", staleRcptIds)
+                .eq("user_id", ctx.userId)
+                .then(function (delRes) {
+                  if (delRes && delRes.error) throw delRes.error;
+                });
+            });
           });
-        });
       }).then(function () {
         return { ok: true, schemaMissing: false };
       }).catch(function (err) {
-        return { ok: false, schemaMissing: isSchemaMissingError(err), error: err };
+        var s = extractErrorSummary(err);
+        return {
+          ok: false,
+          schemaMissing: isSchemaMissingError(err),
+          error: err,
+          errorCode: s.code,
+          errorMessage: s.message
+        };
       });
+    }
+
+    // ── 영수증 이미지 비공개 Storage (receipts 버킷, <user_id>/<random>.jpg) ──
+    // TODO(security): Malware scanning (AV) and server-side image transcoding are
+    // deferred until a backend upload proxy / Edge Function is introduced; client-side
+    // Canvas JPEG re-encoding strips EXIF/active payloads and Supabase Storage enforces
+    // private RLS, MIME allow-list (jpeg/png/webp), and 5MB file size limit.
+    function uploadReceiptImage(_receiptId, base64Jpeg) {
+      var ctx = getAuthContext();
+      if (!ctx || !ctx.client.storage) {
+        return Promise.resolve({
+          ok: false,
+          imagePath: null,
+          bucketMissing: false,
+          errorCode: "NO_AUTH",
+          errorMessage: "Storage unavailable or not authenticated"
+        });
+      }
+
+      var bytes = decodeBase64ToBytes(base64Jpeg);
+      if (!bytes || bytes.length === 0) {
+        return Promise.resolve({
+          ok: false,
+          imagePath: null,
+          bucketMissing: false,
+          errorCode: "INVALID_IMAGE",
+          errorMessage: "Invalid base64 image payload"
+        });
+      }
+      if (bytes.length > MAX_RECEIPT_IMAGE_BYTES) {
+        return Promise.resolve({
+          ok: false,
+          imagePath: null,
+          bucketMissing: false,
+          errorCode: "FILE_TOO_LARGE",
+          errorMessage: "Receipt image exceeds 5MB limit"
+        });
+      }
+      if (!isValidJpegBytes(bytes)) {
+        return Promise.resolve({
+          ok: false,
+          imagePath: null,
+          bucketMissing: false,
+          errorCode: "INVALID_MIME",
+          errorMessage: "Only valid JPEG receipt images are accepted"
+        });
+      }
+
+      var objectPath;
+      try {
+        objectPath = ctx.userId + "/" + generateRandomHex(16) + ".jpg";
+      } catch (rngErr) {
+        var rngSum = extractErrorSummary(rngErr);
+        return Promise.resolve({
+          ok: false,
+          imagePath: null,
+          bucketMissing: false,
+          errorCode: "RNG_UNAVAILABLE",
+          errorMessage: rngSum.message
+        });
+      }
+
+      if (!isOwnedReceiptImagePath(objectPath, ctx.userId)) {
+        return Promise.resolve({
+          ok: false,
+          imagePath: null,
+          bucketMissing: false,
+          errorCode: "INVALID_PATH",
+          errorMessage: "Generated path failed boundary validation"
+        });
+      }
+
+      var uploadBody = (typeof Blob === "function")
+        ? new Blob([bytes], { type: "image/jpeg" })
+        : bytes;
+
+      return ctx.client.storage
+        .from(RECEIPT_BUCKET)
+        .upload(objectPath, uploadBody, {
+          contentType: "image/jpeg",
+          cacheControl: "3600",
+          upsert: false
+        })
+        .then(function (res) {
+          if (res && res.error) {
+            var s = extractErrorSummary(res.error);
+            return {
+              ok: false,
+              imagePath: null,
+              bucketMissing: isBucketMissingError(res.error),
+              errorCode: s.code,
+              errorMessage: s.message
+            };
+          }
+          var storedPath = (res && res.data && res.data.path) ? sanitizeImagePath(res.data.path) : objectPath;
+          return {
+            ok: true,
+            imagePath: storedPath || objectPath,
+            bucketMissing: false
+          };
+        })
+        .catch(function (err) {
+          var s = extractErrorSummary(err);
+          return {
+            ok: false,
+            imagePath: null,
+            bucketMissing: isBucketMissingError(err),
+            errorCode: s.code,
+            errorMessage: s.message
+          };
+        });
+    }
+
+    function getReceiptImageUrl(imagePath, expiresInSeconds) {
+      var ctx = getAuthContext();
+      if (!ctx || !ctx.client.storage) {
+        return Promise.resolve({
+          ok: false,
+          signedUrl: null,
+          bucketMissing: false,
+          errorCode: "NO_AUTH",
+          errorMessage: "Not authenticated"
+        });
+      }
+      if (!isOwnedReceiptImagePath(imagePath, ctx.userId)) {
+        return Promise.resolve({
+          ok: false,
+          signedUrl: null,
+          bucketMissing: false,
+          errorCode: "INVALID_PATH",
+          errorMessage: "Invalid receipt image path"
+        });
+      }
+
+      var ttl = Math.max(60, Math.min(600, Math.round(Number(expiresInSeconds) || 300)));
+      return ctx.client.storage
+        .from(RECEIPT_BUCKET)
+        .createSignedUrl(imagePath, ttl)
+        .then(function (res) {
+          if (res && res.error) {
+            var s = extractErrorSummary(res.error);
+            return {
+              ok: false,
+              signedUrl: null,
+              bucketMissing: isBucketMissingError(res.error),
+              errorCode: s.code,
+              errorMessage: s.message
+            };
+          }
+          var url = res && res.data && res.data.signedUrl;
+          if (typeof url !== "string" || !HTTPS_URL_RE.test(url)) {
+            return {
+              ok: false,
+              signedUrl: null,
+              bucketMissing: false,
+              errorCode: "INVALID_URL",
+              errorMessage: "Unexpected signed URL scheme"
+            };
+          }
+          return { ok: true, signedUrl: url, bucketMissing: false };
+        })
+        .catch(function (err) {
+          var s = extractErrorSummary(err);
+          return {
+            ok: false,
+            signedUrl: null,
+            bucketMissing: isBucketMissingError(err),
+            errorCode: s.code,
+            errorMessage: s.message
+          };
+        });
+    }
+
+    function deleteReceiptImage(imagePath) {
+      var ctx = getAuthContext();
+      if (!ctx || !ctx.client.storage) {
+        return Promise.resolve({ ok: false, errorCode: "NO_AUTH", errorMessage: "Not authenticated" });
+      }
+      if (!isOwnedReceiptImagePath(imagePath, ctx.userId)) {
+        return Promise.resolve({ ok: false, errorCode: "INVALID_PATH", errorMessage: "Invalid receipt image path" });
+      }
+      return ctx.client.storage
+        .from(RECEIPT_BUCKET)
+        .remove([imagePath])
+        .then(function (res) {
+          if (res && res.error) {
+            var s = extractErrorSummary(res.error);
+            return { ok: false, errorCode: s.code, errorMessage: s.message };
+          }
+          return { ok: true };
+        })
+        .catch(function (err) {
+          var s = extractErrorSummary(err);
+          return { ok: false, errorCode: s.code, errorMessage: s.message };
+        });
     }
 
     return {
       name: "supabase",
+      hasAuthSession: hasAuthSession,
+      getAuthUserId: getAuthUserId,
       loadDomainState: loadDomainState,
-      saveDomainState: saveDomainState
+      saveDomainState: saveDomainState,
+      uploadReceiptImage: uploadReceiptImage,
+      getReceiptImageUrl: getReceiptImageUrl,
+      deleteReceiptImage: deleteReceiptImage
     };
   }
 
-  // ── 3. 통합 Store Facade (Local ↔ Supabase 자동 전환 + 1회 머지 + 폴백) ─────
+  // ── 3. 통합 Store Facade (Local ↔ Supabase 자동 전환 + 직렬 큐 + 폴백) ──────
   function mergeDomainStates(remoteState, localState) {
     var mergedItems = deepClone(remoteState.items || []);
     var seenItemIds = {};
@@ -693,11 +1154,25 @@
     var mode = "local"; // "local" | "supabase" | "local_fallback"
     var remoteDisabledForSession = false;
     var activeUserId = null;
+    var saveQueue = Promise.resolve();
 
     function warnSafe(msg) {
       if (typeof console !== "undefined" && console.warn) {
         console.warn("[NuvoriStore]", msg);
       }
+    }
+
+    function formatRemoteWarn(prefix, res) {
+      var detail = "";
+      if (res && res.errorCode) detail += " (" + res.errorCode + ")";
+      if (res && res.errorMessage) detail += ": " + res.errorMessage;
+      return prefix + detail;
+    }
+
+    function enqueueRemote(taskFn) {
+      var next = saveQueue.then(taskFn, taskFn);
+      saveQueue = next.then(function () {}, function () {});
+      return next;
     }
 
     function loadUiPrefs() {
@@ -708,49 +1183,94 @@
       return local.loadDomainState(dayOffset, todayIso);
     }
 
+    // UI 설정(탭/시점 등)만 localStorage에 동기 저장 — 원격 Supabase 호출 없음
+    function saveUiPrefs(domainState, uiPrefs, todayIso) {
+      return local.saveAll(domainState, uiPrefs, todayIso);
+    }
+
     function saveSync(domainState, uiPrefs, todayIso) {
       // 1) 항상 로컬 캐시/UI 설정 동기 저장
       local.saveAll(domainState, uiPrefs, todayIso);
 
-      // 2) 로그인 + 원격 활성 상태면 비동기 Supabase 동기화
-      if (mode !== "supabase" || remoteDisabledForSession) {
+      // 2) 로그인 + 스키마 사용 가능 상태면 직렬 큐로 Supabase 동기화
+      var canUseRemote = !remoteDisabledForSession && (
+        mode === "supabase" ||
+        remote.hasAuthSession()
+      );
+      if (!canUseRemote) {
         return Promise.resolve({ ok: true, mode: mode });
       }
-      var prefs = uiPrefs || local.loadUiPrefs();
-      return remote.saveDomainState(domainState, prefs.dayOffset, todayIso).then(function (res) {
-        if (res.ok) return { ok: true, mode: "supabase" };
-        if (res.schemaMissing) {
-          remoteDisabledForSession = true;
-          mode = "local_fallback";
-          warnSafe("Supabase schema 0003 not applied yet — falling back to localStorage.");
-          return { ok: true, mode: mode, degraded: true };
+
+      var snapshot = deepClone(domainState);
+      var prefs = deepClone(uiPrefs || local.loadUiPrefs());
+      var refToday = todayIso || getTodayIso();
+
+      return enqueueRemote(function () {
+        if (remoteDisabledForSession || !remote.hasAuthSession()) {
+          return { ok: true, mode: mode };
         }
-        warnSafe("Supabase save failed — local cache retained.");
-        return { ok: false, mode: mode };
+        return remote.saveDomainState(snapshot, prefs.dayOffset, refToday).then(function (res) {
+          if (res.ok) {
+            mode = "supabase";
+            activeUserId = remote.getAuthUserId() || activeUserId;
+            return { ok: true, mode: "supabase" };
+          }
+          if (res.schemaMissing) {
+            remoteDisabledForSession = true;
+            mode = "local_fallback";
+            warnSafe(formatRemoteWarn("Supabase schema not ready — falling back to localStorage", res));
+            return {
+              ok: false,
+              mode: mode,
+              degraded: true,
+              schemaMissing: true,
+              errorCode: res.errorCode,
+              errorMessage: res.errorMessage
+            };
+          }
+          warnSafe(formatRemoteWarn("Supabase save failed — local cache retained", res));
+          return {
+            ok: false,
+            mode: mode,
+            errorCode: res.errorCode,
+            errorMessage: res.errorMessage
+          };
+        });
       });
     }
 
     function onSessionChange(session, dayOffset, todayIso) {
       var nextUserId = (session && session.user && session.user.id) || null;
       if (!nextUserId) {
-        var wasLoggedInSupabase = Boolean(activeUserId) && mode === "supabase";
-        activeUserId = null;
-        remoteDisabledForSession = false;
-        mode = "local";
-        if (wasLoggedInSupabase) {
-          // 로그아웃 시 원격 계정의 로컬 캐시된 인벤토리/영수증을 비워 공용 기기 유출을 방지한다
-          var emptyState = { items: [], receipts: [] };
-          local.saveAll(emptyState, local.loadUiPrefs(), todayIso);
-          return Promise.resolve({
+        return enqueueRemote(function () {
+          var wasLoggedInSupabase = Boolean(activeUserId) && (mode === "supabase" || mode === "local_fallback");
+          activeUserId = null;
+          remoteDisabledForSession = false;
+          mode = "local";
+          if (wasLoggedInSupabase) {
+            // 로그아웃 시 원격 계정의 로컬 캐시된 인벤토리/영수증을 비워 공용 기기 유출을 방지한다
+            var emptyState = { items: [], receipts: [] };
+            local.saveAll(emptyState, local.loadUiPrefs(), todayIso);
+            return {
+              mode: mode,
+              state: emptyState,
+              loggedOut: true
+            };
+          }
+          return {
             mode: mode,
-            state: emptyState,
-            loggedOut: true
-          });
-        }
+            state: local.loadDomainState(dayOffset, todayIso),
+            loggedOut: false
+          };
+        });
+      }
+
+      // 동일 사용자의 토큰 리프레시 이벤트로 화면 편집 상태를 덮어쓰지 않는다
+      if (nextUserId === activeUserId && mode === "supabase") {
         return Promise.resolve({
           mode: mode,
-          state: local.loadDomainState(dayOffset, todayIso),
-          loggedOut: false
+          state: null,
+          unchanged: true
         });
       }
 
@@ -768,49 +1288,101 @@
         });
       }
 
-      return remote.loadDomainState(dayOffset, todayIso).then(function (res) {
-        if (!res.ok) {
-          if (res.schemaMissing) {
-            remoteDisabledForSession = true;
-            mode = "local_fallback";
-            warnSafe("Supabase schema 0003 not applied yet — using localStorage fallback.");
-          } else {
-            mode = "local_fallback";
-            warnSafe("Supabase load unavailable — using localStorage fallback.");
-          }
-          return {
-            mode: mode,
-            state: local.loadDomainState(dayOffset, todayIso),
-            degraded: true
-          };
-        }
-
-        mode = "supabase";
-        var localState = local.loadDomainState(dayOffset, todayIso);
-        var merged = mergeDomainStates(res.state, localState);
-
-        if (merged.addedFromLocal) {
-          return remote.saveDomainState(merged.state, dayOffset, todayIso).then(function (syncRes) {
-            if (!syncRes.ok && syncRes.schemaMissing) {
+      return enqueueRemote(function () {
+        return remote.loadDomainState(dayOffset, todayIso).then(function (res) {
+          if (!res.ok) {
+            if (res.schemaMissing) {
               remoteDisabledForSession = true;
               mode = "local_fallback";
+              warnSafe(formatRemoteWarn("Supabase schema 0003 not applied yet — using localStorage fallback", res));
+            } else {
+              mode = "local_fallback";
+              warnSafe(formatRemoteWarn("Supabase load unavailable — using localStorage fallback", res));
             }
-            local.saveAll(merged.state, local.loadUiPrefs(), todayIso);
-            return { mode: mode, state: merged.state, migratedFromLocal: syncRes.ok };
-          });
-        }
+            return {
+              mode: mode,
+              state: local.loadDomainState(dayOffset, todayIso),
+              degraded: true,
+              errorCode: res.errorCode,
+              errorMessage: res.errorMessage
+            };
+          }
 
-        local.saveAll(merged.state, local.loadUiPrefs(), todayIso);
-        return { mode: mode, state: merged.state, migratedFromLocal: false };
+          mode = "supabase";
+          var localState = local.loadDomainState(dayOffset, todayIso);
+          var merged = mergeDomainStates(res.state, localState);
+
+          if (merged.addedFromLocal) {
+            return remote.saveDomainState(merged.state, dayOffset, todayIso).then(function (syncRes) {
+              if (!syncRes.ok) {
+                if (syncRes.schemaMissing) {
+                  remoteDisabledForSession = true;
+                  mode = "local_fallback";
+                }
+                warnSafe(formatRemoteWarn("Supabase initial local->cloud migration failed", syncRes));
+              }
+              local.saveAll(merged.state, local.loadUiPrefs(), todayIso);
+              return {
+                mode: mode,
+                state: merged.state,
+                migratedFromLocal: syncRes.ok,
+                syncFailed: !syncRes.ok,
+                errorCode: syncRes.errorCode,
+                errorMessage: syncRes.errorMessage
+              };
+            });
+          }
+
+          local.saveAll(merged.state, local.loadUiPrefs(), todayIso);
+          return { mode: mode, state: merged.state, migratedFromLocal: false };
+        });
       });
+    }
+
+    function uploadReceiptImage(receiptId, base64Jpeg) {
+      if (remoteDisabledForSession || !remote.hasAuthSession()) {
+        return Promise.resolve({
+          ok: false,
+          imagePath: null,
+          bucketMissing: false,
+          errorCode: "NO_AUTH",
+          errorMessage: "Cloud storage unavailable"
+        });
+      }
+      return remote.uploadReceiptImage(receiptId, base64Jpeg).then(function (res) {
+        if (!res.ok) {
+          warnSafe(formatRemoteWarn("Receipt image upload failed", res));
+        }
+        return res;
+      });
+    }
+
+    function getReceiptImageUrl(imagePath, expiresInSeconds) {
+      return remote.getReceiptImageUrl(imagePath, expiresInSeconds).then(function (res) {
+        if (!res.ok) {
+          warnSafe(formatRemoteWarn("Receipt image signed URL failed", res));
+        }
+        return res;
+      });
+    }
+
+    function deleteReceiptImage(imagePath) {
+      if (!imagePath || !remote.hasAuthSession()) {
+        return Promise.resolve({ ok: false, errorCode: "NO_AUTH" });
+      }
+      return remote.deleteReceiptImage(imagePath);
     }
 
     return {
       getBackendMode: function () { return mode; },
       loadUiPrefs: loadUiPrefs,
       loadLocalDomainState: loadLocalDomainState,
+      saveUiPrefs: saveUiPrefs,
       saveSync: saveSync,
       onSessionChange: onSessionChange,
+      uploadReceiptImage: uploadReceiptImage,
+      getReceiptImageUrl: getReceiptImageUrl,
+      deleteReceiptImage: deleteReceiptImage,
       normalizeItem: normalizeItem,
       normalizeReceipt: normalizeReceipt,
       normalizeDomainState: normalizeDomainState,
@@ -821,6 +1393,8 @@
 
   var api = {
     DEFAULT_STORAGE_KEY: DEFAULT_STORAGE_KEY,
+    RECEIPT_BUCKET: RECEIPT_BUCKET,
+    MAX_RECEIPT_IMAGE_BYTES: MAX_RECEIPT_IMAGE_BYTES,
     createStore: createStore,
     createLocalStorageAdapter: createLocalStorageAdapter,
     createSupabaseAdapter: createSupabaseAdapter,
@@ -829,7 +1403,10 @@
     normalizeDomainState: normalizeDomainState,
     inferThumbKey: inferThumbKey,
     stripLegacyDemoData: stripLegacyDemoData,
-    isSchemaMissingError: isSchemaMissingError
+    isSchemaMissingError: isSchemaMissingError,
+    sanitizeImagePath: sanitizeImagePath,
+    isOwnedReceiptImagePath: isOwnedReceiptImagePath,
+    isValidJpegBytes: isValidJpegBytes
   };
 
   if (typeof window !== "undefined") {

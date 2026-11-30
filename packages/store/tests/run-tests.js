@@ -1,5 +1,5 @@
 /*
- * Nuvori Inventory Store 단위 테스트 (LocalStorageAdapter + SupabaseAdapter + Fallback)
+ * Nuvori Inventory Store 단위 테스트 (LocalStorageAdapter + SupabaseAdapter + Storage + Fallback)
  * 실행: node packages/store/tests/run-tests.js
  */
 "use strict";
@@ -32,10 +32,12 @@ function makeMemoryStorage() {
   };
 }
 
-// ── 경량 Mock Supabase Client (0003 스키마 지원 / 미적용 시뮬레이션 둘 다 지원) ──
+// ── 경량 Mock Supabase Client (실제 0003 부분 인덱스 42P10 시뮬레이션 + Storage 포함) ──
 function makeMockSupabase(opts) {
   var o = opts || {};
   var schemaMissing = Boolean(o.schemaMissing);
+  var bucketMissing = Boolean(o.bucketMissing);
+  var forceSignedUrlScheme = o.forceSignedUrlScheme || "https://vapzxslqrcvuuyfmpljy.supabase.co/storage/v1/object/sign/receipts/";
   var db = {
     stores: [],
     ingredients: [],
@@ -43,7 +45,26 @@ function makeMockSupabase(opts) {
     receipts: [],
     receipt_items: []
   };
+  var storageObjects = {};
+  var stats = {
+    selects: 0,
+    inserts: 0,
+    updates: 0,
+    deletes: 0,
+    upserts: 0,
+    storageUploads: 0,
+    storageSignedUrls: 0,
+    storageDeletes: 0
+  };
   var seq = 1;
+
+  function matchesFilters(row, filters) {
+    return filters.every(function (f) {
+      if (f.type === "eq") return row[f.col] === f.val;
+      if (f.type === "in") return f.val.indexOf(row[f.col]) !== -1;
+      return true;
+    });
+  }
 
   function makeQuery(table) {
     var filters = [];
@@ -59,12 +80,9 @@ function makeMockSupabase(opts) {
         });
       }
       if (op === "select") {
+        stats.selects++;
         var rows = db[table].filter(function (row) {
-          return filters.every(function (f) {
-            if (f.type === "eq") return row[f.col] === f.val;
-            if (f.type === "in") return f.val.indexOf(row[f.col]) !== -1;
-            return true;
-          });
+          return matchesFilters(row, filters);
         }).map(function (r) {
           var copy = JSON.parse(JSON.stringify(r));
           if (table === "inventory_items") {
@@ -79,40 +97,50 @@ function makeMockSupabase(opts) {
         return Promise.resolve({ data: wantSingle ? (rows[0] || null) : rows, error: null });
       }
       if (op === "upsert") {
-        var list = Array.isArray(payload) ? payload : [payload];
-        var out = [];
-        list.forEach(function (row) {
-          var keyCol = table === "inventory_items" ? "client_item_key" : "client_receipt_key";
-          var idx = db[table].findIndex(function (e) {
-            return e.user_id === row.user_id && e[keyCol] === row[keyCol];
-          });
-          if (idx !== -1) {
-            db[table][idx] = Object.assign({}, db[table][idx], row);
-            out.push(db[table][idx]);
-          } else {
-            var created = Object.assign({ id: "uuid_" + (seq++) }, row);
-            db[table].push(created);
-            out.push(created);
+        stats.upserts++;
+        // 실제 PostgreSQL 0003 부분 유니크 인덱스 동작을 재현: PostgREST upsert는 42P10 실패!
+        return Promise.resolve({
+          data: null,
+          error: {
+            code: "42P10",
+            message: "there is no unique or exclusion constraint matching the ON CONFLICT specification"
           }
         });
-        return Promise.resolve({ data: wantSingle ? out[0] : out, error: null });
       }
       if (op === "insert") {
+        stats.inserts++;
         var ins = Array.isArray(payload) ? payload : [payload];
-        ins.forEach(function (row) {
-          db[table].push(Object.assign({ id: "uuid_" + (seq++) }, row));
+        var createdList = ins.map(function (row) {
+          var created = Object.assign({ id: "uuid_" + (seq++) }, JSON.parse(JSON.stringify(row)));
+          db[table].push(created);
+          return JSON.parse(JSON.stringify(created));
         });
-        return Promise.resolve({ data: ins, error: null });
+        return Promise.resolve({ data: wantSingle ? createdList[0] : createdList, error: null });
+      }
+      if (op === "update") {
+        stats.updates++;
+        var updatedList = [];
+        db[table] = db[table].map(function (row) {
+          if (!matchesFilters(row, filters)) return row;
+          var merged = Object.assign({}, row, JSON.parse(JSON.stringify(payload)));
+          updatedList.push(JSON.parse(JSON.stringify(merged)));
+          return merged;
+        });
+        return Promise.resolve({ data: wantSingle ? (updatedList[0] || null) : updatedList, error: null });
       }
       if (op === "delete") {
+        stats.deletes++;
+        var removedReceiptIds = [];
         db[table] = db[table].filter(function (row) {
-          var matches = filters.every(function (f) {
-            if (f.type === "eq") return row[f.col] === f.val;
-            if (f.type === "in") return f.val.indexOf(row[f.col]) !== -1;
-            return true;
-          });
+          var matches = matchesFilters(row, filters);
+          if (matches && table === "receipts") removedReceiptIds.push(row.id);
           return !matches;
         });
+        if (removedReceiptIds.length > 0) {
+          db.receipt_items = db.receipt_items.filter(function (li) {
+            return removedReceiptIds.indexOf(li.receipt_id) === -1;
+          });
+        }
         return Promise.resolve({ data: null, error: null });
       }
       return Promise.resolve({ data: null, error: null });
@@ -122,6 +150,7 @@ function makeMockSupabase(opts) {
       select: function () { return builder; },
       upsert: function (p) { op = "upsert"; payload = p; return builder; },
       insert: function (p) { op = "insert"; payload = p; return builder; },
+      update: function (p) { op = "update"; payload = p; return builder; },
       delete: function () { op = "delete"; return builder; },
       eq: function (col, val) { filters.push({ type: "eq", col: col, val: val }); return builder; },
       in: function (col, val) { filters.push({ type: "in", col: col, val: val }); return builder; },
@@ -134,6 +163,10 @@ function makeMockSupabase(opts) {
 
   return {
     _db: db,
+    _storage: storageObjects,
+    _stats: stats,
+    _setBucketMissing: function (flag) { bucketMissing = Boolean(flag); },
+    _setSignedUrlPrefix: function (prefix) { forceSignedUrlScheme = prefix; },
     from: function (table) { return makeQuery(table); },
     rpc: function (fnName, args) {
       if (schemaMissing) {
@@ -154,9 +187,45 @@ function makeMockSupabase(opts) {
         return Promise.resolve({ data: newI.id, error: null });
       }
       return Promise.resolve({ data: null, error: { code: "42883", message: "unknown rpc" } });
+    },
+    storage: {
+      from: function (bucket) {
+        return {
+          upload: function (path, body) {
+            stats.storageUploads++;
+            if (bucketMissing || bucket !== "receipts") {
+              return Promise.resolve({ data: null, error: { statusCode: "404", error: "NoSuchBucket", message: "Bucket not found" } });
+            }
+            storageObjects[path] = body;
+            return Promise.resolve({ data: { path: path }, error: null });
+          },
+          createSignedUrl: function (path, ttl) {
+            stats.storageSignedUrls++;
+            if (bucketMissing || bucket !== "receipts") {
+              return Promise.resolve({ data: null, error: { statusCode: "404", error: "NoSuchBucket", message: "Bucket not found" } });
+            }
+            if (!Object.prototype.hasOwnProperty.call(storageObjects, path)) {
+              return Promise.resolve({ data: null, error: { statusCode: "404", message: "Object not found" } });
+            }
+            return Promise.resolve({
+              data: { signedUrl: forceSignedUrlScheme + path + "?token=mock&exp=" + ttl },
+              error: null
+            });
+          },
+          remove: function (paths) {
+            stats.storageDeletes++;
+            (paths || []).forEach(function (p) { delete storageObjects[p]; });
+            return Promise.resolve({ data: [], error: null });
+          }
+        };
+      }
     }
   };
 }
+
+// 최소 유효 JPEG 헤더 바이트 (FF D8 FF E0 ...)
+var VALID_JPEG_BASE64 = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0xff, 0xd9]).toString("base64");
+var FAKE_HTML_BASE64 = Buffer.from("<script>alert(1)</script>", "utf8").toString("base64");
 
 async function runAll() {
   // 1) LocalStorage 레거시 데이터 하위호환 (quantity/size 없는 구 JSON 로드)
@@ -167,7 +236,7 @@ async function runAll() {
     recipeMode: "list",
     dayOffset: 3,
     items: [
-      { id: "eggs", name: "유기농 계란 (12구)", price: 5.5, cycleDays: 10, boughtDay: 0, lastPurchaseDate: "2026-11-02" }, // 구 데모 → 제거
+      { id: "eggs", name: "유기농 계란 (12구)", price: 5.5, cycleDays: 10, boughtDay: 0, lastPurchaseDate: "2026-11-02" },
       { id: "custom_1", name: "오트밀크", price: 4.99, cycleDays: 8, boughtDay: 0, lastPurchaseDate: "2026-11-26" }
     ],
     receipts: []
@@ -184,7 +253,7 @@ async function runAll() {
   // 2) Supabase 0003 스키마 미적용 시 Graceful Fallback (무크래시 검증)
   console.log("SupabaseAdapter — 0003 스키마 미적용 시 자동 LocalStorage 폴백");
   var brokenSb = makeMockSupabase({ schemaMissing: true });
-  var session = { user: { id: "user-uuid-1" } };
+  var session = { user: { id: "550e8400-e29b-41d4-a716-446655440001" } };
   var storeFallback = storeLib.createStore({
     storage: mem,
     getSupabaseClient: function () { return brokenSb; },
@@ -195,11 +264,12 @@ async function runAll() {
   assert(fbRes.state.items.length === 1 && fbRes.state.items[0].name === "오트밀크", "폴백 시 로컬 데이터 무손실 유지");
   console.log("  -> OK\n");
 
-  // 3) Supabase 정상 연동: 로그인 시 로컬→원격 1회 동기화 + quantity/size 왕복 + 삭제 동기화
-  console.log("SupabaseAdapter — 로그인 머지 + RPC + quantity/size 라운드트립 + 로그아웃");
+  // 3) Supabase 정상 연동: 42P10 회피 (upsert 0회, SELECT->INSERT/UPDATE) + image_path + 직렬 큐 + saveUiPrefs 무호출
+  console.log("SupabaseAdapter — 42P10 회피(SELECT->UPDATE/INSERT) + image_path + 직렬 저장 + 토큰 리프레시 가드");
   var okSb = makeMockSupabase({ schemaMissing: false });
   var mem2 = makeMemoryStorage();
-  var activeSession = { user: { id: "user-uuid-1" } };
+  var uid1 = "550e8400-e29b-41d4-a716-446655440001";
+  var activeSession = { user: { id: uid1 } };
   var storeRemote = storeLib.createStore({
     storage: mem2,
     getSupabaseClient: function () { return okSb; },
@@ -207,7 +277,8 @@ async function runAll() {
   });
 
   // 비로그인 상태에서 로컬에 1개 저장
-  await storeRemote.saveSync({
+  var loggedOutStore = storeLib.createStore({ storage: mem2 });
+  await loggedOutStore.saveSync({
     items: [{
       id: "custom_milk", name: "유기농 우유", price: 5.99, lastStore: "Trader Joe's",
       lastPurchaseDate: "2026-11-28", quantity: 2, sizeValue: 64, sizeUnit: "fl_oz",
@@ -220,16 +291,80 @@ async function runAll() {
     }]
   }, { subMode: "inventory", recipeMode: "list", dayOffset: 0 }, "2026-11-29");
 
-  // 로그인 → 로컬 데이터 자동 Supabase 업로드
+  // 로그인 → 로컬 데이터 자동 Supabase 업로드 (upsert 호출 0회!)
   var loginRes = await storeRemote.onSessionChange(activeSession, 0, "2026-11-29");
-  assert(loginRes.mode === "supabase" && loginRes.migratedFromLocal === true, "로그인 시 Supabase 모드 전환 & 로컬 머지");
+  assert(loginRes.mode === "supabase" && loginRes.migratedFromLocal === true, "로그인 시 Supabase 모드 전환 & 로컬 머지 성공");
+  assert(okSb._stats.upserts === 0, "부분 인덱스 42P10 유발하는 upsert 호출 0회 확인");
   assert(okSb._db.stores.length === 1 && okSb._db.ingredients.length === 1, "ensure_store / ensure_ingredient RPC 호출 확인");
   assert(okSb._db.inventory_items.length === 1 && okSb._db.inventory_items[0].size_value === 64 && okSb._db.inventory_items[0].size_unit === "fl_oz",
     "Supabase inventory_items에 quantity/size_value/size_unit 저장");
   assert(okSb._db.receipt_items.length === 1 && okSb._db.receipt_items[0].quantity === 2,
     "Supabase receipt_items에 quantity 저장");
 
-  // 새 기기(빈 localStorage)에서 동일 계정 로그인 → 원격에서 완벽 복원
+  // 동일 사용자 토큰 리프레시 시 중복 로드/덮어쓰기 차단
+  var selectsBeforeRefresh = okSb._stats.selects;
+  var refreshRes = await storeRemote.onSessionChange(activeSession, 0, "2026-11-29");
+  assert(refreshRes.unchanged === true && okSb._stats.selects === selectsBeforeRefresh,
+    "동일 사용자 토큰 리프레시 시 원격 중복 로드 생략");
+
+  // UI 설정 저장(saveUiPrefs)은 Supabase를 전혀 호출하지 않아야 함
+  var writesBeforePrefs = okSb._stats.inserts + okSb._stats.updates + okSb._stats.deletes;
+  storeRemote.saveUiPrefs(loginRes.state, { subMode: "buy", recipeMode: "list", dayOffset: 7 }, "2026-11-29");
+  assert((okSb._stats.inserts + okSb._stats.updates + okSb._stats.deletes) === writesBeforePrefs,
+    "saveUiPrefs는 원격 Supabase 쓰기 호출 0회");
+
+  // 4) 영수증 이미지 업로드 + 보안 검증 + Signed URL + image_path DB 라운드트립
+  console.log("Supabase Storage — 영수증 이미지 업로드, 매직바이트/경로 경계 검증, Signed URL, 삭제");
+  // 비-JPEG(HTML 스크립트) 업로드 차단
+  var badMime = await storeRemote.uploadReceiptImage("rcpt_1", FAKE_HTML_BASE64);
+  assert(badMime.ok === false && badMime.errorCode === "INVALID_MIME", "비-JPEG(HTML) 업로드 클라이언트 매직바이트 차단");
+
+  // 버킷 미생성 시 graceful degradation (bucketMissing=true)
+  okSb._setBucketMissing(true);
+  var missBucketRes = await storeRemote.uploadReceiptImage("rcpt_1", VALID_JPEG_BASE64);
+  assert(missBucketRes.ok === false && missBucketRes.bucketMissing === true, "버킷 미생성 시 bucketMissing=true 안전 반환");
+  okSb._setBucketMissing(false);
+
+  // 정상 JPEG 업로드
+  var upRes = await storeRemote.uploadReceiptImage("rcpt_1", VALID_JPEG_BASE64);
+  assert(upRes.ok === true && typeof upRes.imagePath === "string", "유효 JPEG 업로드 성공");
+  assert(upRes.imagePath.indexOf(uid1 + "/") === 0 && /\.jpg$/.test(upRes.imagePath),
+    "사용자 폴더 격리 + 예측 불가 랜덤 파일명(.jpg) 생성: " + upRes.imagePath);
+
+  // receipt.imagePath를 붙여 기존 행 UPDATE (UUID 보존 + image_path 저장)
+  var origItemUuid = okSb._db.inventory_items[0].id;
+  var origRcptUuid = okSb._db.receipts[0].id;
+  loginRes.state.items[0].price = 6.49;
+  loginRes.state.receipts[0].imagePath = upRes.imagePath;
+
+  // 동시 2회 saveSync 호출 -> 직렬 큐로 안전 처리
+  var p1 = storeRemote.saveSync(loginRes.state, { subMode: "inventory", recipeMode: "list", dayOffset: 0 }, "2026-11-29");
+  loginRes.state.items[0].price = 6.99;
+  var p2 = storeRemote.saveSync(loginRes.state, { subMode: "inventory", recipeMode: "list", dayOffset: 0 }, "2026-11-29");
+  var [r1, r2] = await Promise.all([p1, p2]);
+  assert(r1.ok === true && r2.ok === true, "동시 saveSync 직렬 큐 정상 완료");
+  assert(okSb._db.inventory_items.length === 1 && okSb._db.inventory_items[0].id === origItemUuid && okSb._db.inventory_items[0].last_price === 6.99,
+    "기존 inventory_items 행 제자리 UPDATE (UUID 보존 & 최종값 반영)");
+  assert(okSb._db.receipts.length === 1 && okSb._db.receipts[0].id === origRcptUuid && okSb._db.receipts[0].image_path === upRes.imagePath,
+    "기존 receipts 행 제자리 UPDATE & image_path 저장");
+
+  // Signed URL 발급 및 보안 경계 검증
+  var urlRes = await storeRemote.getReceiptImageUrl(upRes.imagePath, 300);
+  assert(urlRes.ok === true && /^https:\/\//.test(urlRes.signedUrl), "본인 영수증 이미지 HTTPS Signed URL 발급");
+
+  // 타 사용자 경로 & 경로 순회 차단
+  var otherUserRes = await storeRemote.getReceiptImageUrl("550e8400-e29b-41d4-a716-446655449999/abcdef0123456789.jpg");
+  assert(otherUserRes.ok === false && otherUserRes.errorCode === "INVALID_PATH", "타 사용자 imagePath 접근 사전 차단");
+  var traversalRes = await storeRemote.getReceiptImageUrl(uid1 + "/../550e8400-e29b-41d4-a716-446655449999/abcdef0123456789.jpg");
+  assert(traversalRes.ok === false && traversalRes.errorCode === "INVALID_PATH", "경로 순회(..) 사전 차단");
+
+  // 비-HTTPS Signed URL 응답(예: javascript:) 차단
+  okSb._setSignedUrlPrefix("javascript:alert(1)//");
+  var badUrlRes = await storeRemote.getReceiptImageUrl(upRes.imagePath);
+  assert(badUrlRes.ok === false && badUrlRes.errorCode === "INVALID_URL", "비-HTTPS Signed URL 차단");
+  okSb._setSignedUrlPrefix("https://vapzxslqrcvuuyfmpljy.supabase.co/storage/v1/object/sign/receipts/");
+
+  // 새 기기(빈 localStorage)에서 동일 계정 로그인 → 원격에서 imagePath 포함 완벽 복원
   var storeNewDevice = storeLib.createStore({
     storage: makeMemoryStorage(),
     getSupabaseClient: function () { return okSb; },
@@ -239,8 +374,16 @@ async function runAll() {
   assert(reloadRes.mode === "supabase" && reloadRes.state.items.length === 1, "새 기기에서 원격 아이템 로드");
   assert(reloadRes.state.items[0].quantity === 2 && reloadRes.state.items[0].sizeValue === 64 && reloadRes.state.items[0].sizeUnit === "fl_oz",
     "새 기기에서도 quantity/sizeValue/sizeUnit 무손실 복원");
-  assert(reloadRes.state.receipts.length === 1 && reloadRes.state.receipts[0].items[0].sizeUnit === "fl_oz",
-    "새 기기에서도 영수증 라인 복원");
+  assert(reloadRes.state.receipts.length === 1 && reloadRes.state.receipts[0].imagePath === upRes.imagePath,
+    "새 기기에서도 영수증 imagePath 무손실 복원");
+
+  // 영수증 삭제 + 이미지 삭제 동기화
+  var delImgRes = await storeNewDevice.deleteReceiptImage(upRes.imagePath);
+  assert(delImgRes.ok === true && !Object.prototype.hasOwnProperty.call(okSb._storage, upRes.imagePath),
+    "영수증 삭제 시 Storage 이미지 제거");
+  await storeNewDevice.saveSync({ items: [], receipts: [] }, { subMode: "inventory", recipeMode: "list", dayOffset: 0 }, "2026-11-29");
+  assert(okSb._db.inventory_items.length === 0 && okSb._db.receipts.length === 0 && okSb._db.receipt_items.length === 0,
+    "삭제된 아이템/영수증/라인 원격 정리 확인");
 
   // 로그아웃 시 local 모드로 안전 복귀 + 공용 기기 보호를 위해 원격 캐시 비움
   activeSession = null;

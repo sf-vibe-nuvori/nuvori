@@ -54,6 +54,11 @@
             "type": "string",
             "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
           },
+          "imagePath": {
+            "type": ["string", "null"],
+            "default": null,
+            "description": "Supabase Storage private 버킷(receipts) 내 상대 객체 경로 (<user_id>/<random>.jpg). 비로그인/미첨부 시 null"
+          },
           "addedItemIds": {
             "type": "array",
             "items": {

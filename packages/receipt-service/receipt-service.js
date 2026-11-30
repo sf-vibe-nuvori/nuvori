@@ -117,6 +117,7 @@
 
     return {
       editingReceiptId: src.editingReceiptId || null,
+      imagePath: (typeof src.imagePath === "string" && src.imagePath.trim()) ? src.imagePath.trim() : null,
       storeName: String(src.storeName || "마트").trim() || "마트",
       purchaseDate: pDate,
       note: String(src.note || ""),
@@ -372,6 +373,7 @@
     var workingReceipts = deepClone((domainState && domainState.receipts) || []);
     var isEditingExisting = Boolean(draft.editingReceiptId);
 
+    var revertedReceipt = null;
     if (!isEditingExisting) {
       for (var d = 0; d < workingReceipts.length; d++) {
         var existing = workingReceipts[d];
@@ -389,6 +391,7 @@
       }
     } else {
       var reverted = revertReceiptFromDomainState({ items: workingItems, receipts: workingReceipts }, draft.editingReceiptId);
+      revertedReceipt = reverted.revertedReceipt || null;
       workingItems = reverted.nextState.items;
       workingReceipts = reverted.nextState.receipts;
     }
@@ -483,11 +486,16 @@
       }
     }
 
+    var preservedImagePath = (typeof draft.imagePath === "string" && draft.imagePath.trim())
+      ? draft.imagePath.trim()
+      : ((revertedReceipt && typeof revertedReceipt.imagePath === "string" && revertedReceipt.imagePath) ? revertedReceipt.imagePath : null);
+
     var newReceipt = {
       id: draft.editingReceiptId || ("rcpt_" + nowMs),
       remoteId: null,
       storeName: storeName,
       purchaseDate: purchaseDate,
+      imagePath: preservedImagePath,
       addedItemIds: addedItemIds,
       prevItemMap: prevItemMap,
       items: validItems.map(function (it) {

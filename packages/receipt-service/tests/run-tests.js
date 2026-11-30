@@ -94,10 +94,11 @@ async function runAll() {
       "EB 학습 정상 작동 (8 → 11일, 데드코드 버그 수정 확인, got " + c2.nextState.items[0].cycleDays + ")");
     assert(c2.nextState.items[0].quantity === 2, "최근 구매 수량 2 반영");
 
-    // 4) 사용자가 수동으로 cycleDays=5 지정 시(cycleDaysManual=true) → 수동값 우선
+    // 4) 사용자가 수동으로 cycleDays=5 지정 시(cycleDaysManual=true) → 수동값 우선 + imagePath 보존
     var d3 = receiptService.createDraftFromOcr({
       storeName: "H-Mart",
       purchaseDate: "2026-11-29",
+      imagePath: "550e8400-e29b-41d4-a716-446655440001/a1b2c3d4e5f60718.jpg",
       items: [{ name: "우유", price: 5.20, quantity: 1, sizeValue: 1, sizeUnit: "l", cycleDays: 5, cycleDaysManual: true }]
     }, "2026-11-29");
     var c3 = receiptService.commitDraftToDomainState(c2.nextState, d3, {
@@ -105,9 +106,24 @@ async function runAll() {
     });
     assert(c3.ok === true && c3.nextState.items[0].cycleDays === 5 && c3.nextState.items[0].cycleDaysManual === true,
       "수동 수정 cycleDays=5 우선 적용");
+    assert(c3.receipt.imagePath === "550e8400-e29b-41d4-a716-446655440001/a1b2c3d4e5f60718.jpg",
+      "영수증 커밋 시 imagePath 보존");
+
+    // 4b) 기존 영수증 수정 시 draft.imagePath가 비어 있어도 기존 imagePath 자동 유지
+    var d3Edit = receiptService.createDraftFromOcr({
+      editingReceiptId: c3.receipt.id,
+      storeName: "H-Mart",
+      purchaseDate: "2026-11-29",
+      items: [{ name: "우유", price: 5.50, quantity: 1, sizeValue: 1, sizeUnit: "l", cycleDays: 5, cycleDaysManual: true }]
+    }, "2026-11-29");
+    var c3Edited = receiptService.commitDraftToDomainState(c3.nextState, d3Edit, {
+      model: model, storeLib: storeLib, todayIso: "2026-11-29", dayOffset: 0, nowMs: 3100
+    });
+    assert(c3Edited.ok === true && c3Edited.receipt.imagePath === "550e8400-e29b-41d4-a716-446655440001/a1b2c3d4e5f60718.jpg",
+      "영수증 수정 시 기존 imagePath 손실 없이 유지");
 
     // 5) c3 영수증 Revert → c2 상태(cycleDays=11, quantity=2, lastStore=Trader Joe's) 완전 복원
-    var rev = receiptService.revertReceiptFromDomainState(c3.nextState, c3.receipt.id);
+    var rev = receiptService.revertReceiptFromDomainState(c3Edited.nextState, c3Edited.receipt.id);
     assert(rev.ok === true, "영수증 리버트 성공");
     assert(rev.nextState.receipts.length === 2, "영수증 2건으로 복원");
     assert(rev.nextState.items[0].cycleDays === 11 && rev.nextState.items[0].quantity === 2 && rev.nextState.items[0].lastStore === "Trader Joe's",
