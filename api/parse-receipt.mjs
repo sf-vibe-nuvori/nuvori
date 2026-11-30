@@ -164,7 +164,7 @@ export default async (req) => {
       "1. isValidGroceryReceipt: 영수증이 아닌 일반 사진(풍경, 인물, 사물 등)이거나 식료품이 전혀 없는 무관한 영수증(주유소, 주차권, 의류, 전자제품, 약국 등)이면 false로 설정하고 items는 빈 배열([])로 반환하세요.\n" +
       "2. reason: isValidGroceryReceipt가 false일 때 사용자에게 보여줄 짧은 한국어 사유. 정상 식료품 영수증이면 빈 문자열('')로 두세요.\n" +
       "3. storeName: 영수증에 실제로 인쇄된 상점/마트 이름 (예: Trader Joe's, H-Mart, Costco, Whole Foods, 이마트 등)\n" +
-      "4. purchaseDate: 영수증에 인쇄된 구매일자 YYYY-MM-DD 형식 (식별 불가 시 '" + safeTodayIso + "')\n" +
+      "4. purchaseDate: 영수증에 인쇄된 구매일자 YYYY-MM-DD 형식 (식별 불가 시 '" + safeTodayIso + "'. 월/일만 있고 연도가 생략된 경우 반드시 기준일 '" + safeTodayIso + "'의 연도를 사용하고, 기준일보다 미래 날짜는 반환하지 마세요)\n" +
       "5. items: 영수증에 **실제로 적혀 있는 식료품/식재료/음료 행만** 빠짐없이 정확히 추출하세요.\n" +
       "   - 주의 1 (환각 금지): 영수증에 적혀 있지 않은 품목을 절대 추측해서 넣지 마세요. 기존 품목 목록(" + safeExistingNames.join(", ") + ")과 실제로 같은 식품일 때만 이름을 맞추고, 다른 식품이면 영수증에 적힌 실제 품목명을 한국어로 읽기 쉽게 적어주세요.\n" +
       "   - 주의 2 (수량/중량 행 병합): '2 @ $1.99' 또는 '1.45 lb @ $2.99/lb' 같은 단가 보조 행은 별도 품목으로 분리하지 말고 해당 품목의 최종 결제 금액(price) 하나로 합치세요.\n" +

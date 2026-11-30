@@ -255,10 +255,17 @@
       justify-content: space-between;
       align-items: center;
       flex-wrap: wrap;
-      gap: 10px;
+      gap: 10px 14px;
       margin-bottom: 16px;
       padding-bottom: 14px;
       border-bottom: 1px solid var(--border);
+    }
+    .mode-toggle-right {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px 14px;
+      margin-left: auto;
     }
     .seg-toggle {
       display: inline-flex;
@@ -813,7 +820,7 @@
       body[data-view="inventory"] .nav-back, body[data-view="recipe"] .nav-back { display: inline; }
       body[data-view="inventory"] .nav-logo-text, body[data-view="recipe"] .nav-logo-text { display: none; }
       body[data-view="home"] .main-tabs { display: none; }
-      .nav-days { order: 3; width: 100%; }
+      .mode-toggle-right { margin-left: 0; width: 100%; justify-content: space-between; }
     }
     @media (max-width: 719px) {
       .cons-th { display: none; }
@@ -826,7 +833,8 @@
         padding: 12px 14px;
       }
       .cons-row:last-child { border-bottom: 1px solid var(--border); }
-      .cons-cell-speed, .cons-cell-basis, .cons-sub-web, .stage-label { display: none; }
+      .cons-cell-speed, .cons-cell-basis-static, .cons-sub-web, .stage-label { display: none; }
+      .cons-cell-basis { order: 4; grid-column: 1 / -1; justify-self: start; }
       .cons-sub-mobile { display: block; }
       .cons-cell-out { order: 2; }
       .cons-cell-hand { order: 3; grid-column: 1 / -1; }
@@ -1290,12 +1298,214 @@
       display: inline-flex;
       align-items: center;
     }
+
+    /* 근거 영수증 클릭 버튼 + 데스크톱 전용 호버 프리뷰 카드 + 근거 목록 */
+    .cons-basis-btn {
+      background: transparent;
+      border: none;
+      padding: 3px 6px;
+      margin: -3px -6px;
+      border-radius: var(--radius-xs);
+      color: var(--primary-strong);
+      font-size: var(--font-small);
+      font-weight: 700;
+      text-decoration: underline;
+      text-underline-offset: 3px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    @media (hover: hover) and (pointer: fine) {
+      .cons-basis-btn:hover {
+        background: var(--tint-primary-soft);
+      }
+    }
+    .receipt-hover-card {
+      position: fixed;
+      z-index: 940;
+      width: 264px;
+      max-width: calc(100vw - 24px);
+      background: var(--card);
+      color: var(--foreground);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-md);
+      box-shadow: var(--shadow-card);
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .receipt-hover-card[hidden] { display: none; }
+    .receipt-hover-head {
+      font-size: var(--font-small);
+      font-weight: 700;
+      color: var(--foreground);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .receipt-hover-meta {
+      font-size: var(--font-small);
+      color: var(--muted-foreground);
+      line-height: 1.35;
+    }
+    .receipt-hover-img {
+      display: block;
+      width: 100%;
+      max-height: 240px;
+      object-fit: contain;
+      border-radius: var(--radius-xs);
+      border: 1px solid var(--border);
+      background: var(--secondary-soft);
+    }
+    .receipt-hover-hint {
+      font-size: 11px;
+      color: var(--muted-foreground);
+      text-align: center;
+    }
+    .receipt-evidence-list {
+      width: 100%;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .receipt-evidence-row {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 12px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .receipt-evidence-info {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      min-width: 0;
+      flex: 1 1 200px;
+    }
+
+    /* 시점 선택 캘린더 모달 (날짜별 예상 부족 개수 컬러 표시, 토큰만 사용) */
+    .day-cal-wrap {
+      width: 100%;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .day-cal-nav {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .day-cal-month {
+      font-size: 15px;
+      font-weight: 800;
+      color: var(--foreground);
+    }
+    .day-cal-weekdays,
+    .day-cal-grid {
+      display: grid;
+      grid-template-columns: repeat(7, minmax(0, 1fr));
+      gap: 5px;
+    }
+    .day-cal-wd {
+      text-align: center;
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--muted-foreground);
+      padding-bottom: 2px;
+    }
+    .day-cal-cell {
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--foreground);
+      border-radius: var(--radius-sm);
+      padding: 6px 2px;
+      min-height: 50px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 3px;
+      cursor: pointer;
+    }
+    .day-cal-cell:disabled {
+      opacity: 0.32;
+      cursor: default;
+      background: var(--background);
+    }
+    @media (hover: hover) and (pointer: fine) {
+      .day-cal-cell:not(:disabled):hover {
+        border-color: var(--primary);
+        background: var(--tint-primary-soft);
+      }
+    }
+    .day-cal-cell.is-today {
+      border-color: var(--primary);
+      border-width: 2px;
+    }
+    .day-cal-cell.is-selected {
+      background: var(--primary);
+      border-color: var(--primary-strong);
+      color: var(--on-primary);
+    }
+    .day-cal-num {
+      font-size: var(--font-sub);
+      font-weight: 700;
+      line-height: 1.1;
+    }
+    .day-cal-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 22px;
+      padding: 1px 6px;
+      border-radius: var(--radius-pill);
+      font-size: 11px;
+      font-weight: 800;
+      line-height: 1.3;
+    }
+    .day-cal-badge-ok { background: var(--pill-skip-bg); color: var(--pill-skip-fg); }
+    .day-cal-badge-warn { background: var(--pill-short-bg); color: var(--pill-short-fg); }
+    .day-cal-badge-high { background: var(--pill-buy-bg); color: var(--pill-buy-fg); }
+    .day-cal-cell.is-selected .day-cal-badge {
+      background: var(--card);
+    }
+    .day-cal-preview {
+      font-size: var(--font-small);
+      color: var(--foreground-soft);
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 8px 10px;
+      min-height: 36px;
+      display: flex;
+      align-items: center;
+    }
+    .day-cal-legend {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      font-size: 11px;
+      color: var(--muted-foreground);
+    }
+    .day-cal-legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
   </style>
   <!-- 계정 UI (로그인 시트 + 상단 계정 칩) — index.html 디자인 교체와 독립적으로 유지 -->
   <link rel="stylesheet" href="auth.css">
 </head>
 <body>
-  <!-- v2 상단 내비게이션: 로고(→ 🏠 홈) + 메인 탭 2개 + 시점 선택 -->
+  <!-- v2 상단 내비게이션: 로고(→ 🏠 홈) + 메인 탭 2개 -->
   <header class="topnav">
     <div class="topnav-inner">
       <button id="nav-home-btn" type="button" class="nav-logo" aria-label="홈으로">
@@ -1309,8 +1519,6 @@
         <button id="tab-inventory-btn" type="button" class="tab-btn">🥬 인벤토리</button>
         <button id="tab-recipe-btn" type="button" class="tab-btn">🍳 레시피</button>
       </div>
-
-      <div class="btn-group nav-days" id="day-buttons"></div>
 
       <!-- 계정: Google 로그인 / 사용자 (web/auth.js 가 렌더) -->
       <div id="auth-slot" class="nav-auth"></div>
@@ -1398,7 +1606,7 @@
       <!-- 절약 밴드: savedMoney(✅ 안 사도 된다 품목 가격 합) -->
       <div class="savings-band">
         <div>
-          <div class="section-label">지금 시점 기준</div>
+          <div id="inv-saved-label" class="section-label">오늘 기준</div>
           <div id="inv-saved-amount" class="savings-amount">$0.00 절약</div>
           <div id="inv-saved-meta" class="sub"></div>
         </div>
@@ -1422,7 +1630,10 @@
               <button id="toggle-receipt" type="button" class="seg-btn">📸 영수증</button>
               <button id="toggle-chat-inv" type="button" class="seg-btn">💬 챗</button>
             </div>
-            <span id="mode-summary-badge" class="sub"></span>
+            <div class="mode-toggle-right">
+              <div class="btn-group nav-days" id="day-buttons"></div>
+              <span id="mode-summary-badge" class="sub"></span>
+            </div>
           </div>
 
           <!-- v2: 필터 칩 + 📈 소비 패턴 (인벤토리 서브뷰에서만 표시) -->
@@ -1709,12 +1920,14 @@
 
       function loadInitialState() {
         var prefs = inventoryStore.loadUiPrefs();
-        var domain = inventoryStore.loadLocalDomainState(prefs.dayOffset, getTodayIso());
+        // 시점 시뮬레이션(+3/+7/+14일)은 앱 재시작 시 항상 오늘(0)로 초기화해
+        // 과거 시뮬레이션 상태가 남아 새 영수증이 "지금 소진"으로 오인되는 혼선을 막는다.
+        var domain = inventoryStore.loadLocalDomainState(0, getTodayIso());
         return {
           activeTab: "home",       // "home" | "inventory" | "recipe"
           subMode: prefs.subMode,  // "inventory" | "buy" | "receipt" | "chat"
           recipeMode: prefs.recipeMode, // "list" | "chat"
-          dayOffset: prefs.dayOffset,
+          dayOffset: 0,
           items: domain.items,
           receipts: domain.receipts,
           pendingReceipt: null     // Staged receipt waiting for user review/edit before DB commit
@@ -1724,7 +1937,7 @@
       function saveUiPrefsOnly() {
         inventoryStore.saveUiPrefs(
           { items: state.items, receipts: state.receipts },
-          { subMode: state.subMode, recipeMode: state.recipeMode, dayOffset: state.dayOffset },
+          { subMode: state.subMode, recipeMode: state.recipeMode, dayOffset: 0 },
           getTodayIso()
         );
       }
@@ -1733,7 +1946,7 @@
         var opts = options || {};
         return inventoryStore.saveSync(
           { items: state.items, receipts: state.receipts },
-          { subMode: state.subMode, recipeMode: state.recipeMode, dayOffset: state.dayOffset },
+          { subMode: state.subMode, recipeMode: state.recipeMode, dayOffset: 0 },
           getTodayIso()
         ).then(function(res) {
           if (res && !res.ok && !opts.silentError) {
@@ -1755,6 +1968,87 @@
       var toastTimer = null;
       var receiptViewer = null;
       var receiptViewerLastFocus = null;
+      var signedUrlCache = {};
+      var signedUrlInflight = {};
+      var receiptHoverCard = null;
+      var hoverOpenTimer = null;
+      var hoverCloseTimer = null;
+      var hoverSeq = 0;
+
+      function clearSignedUrlCache() {
+        signedUrlCache = {};
+        signedUrlInflight = {};
+      }
+
+      function getCachedReceiptImageUrl(imagePath) {
+        if (!imagePath) {
+          return Promise.resolve({ ok: false, signedUrl: null, errorCode: "INVALID_PATH" });
+        }
+        var cached = signedUrlCache[imagePath];
+        if (cached && cached.expiresAt > Date.now()) {
+          return Promise.resolve({ ok: true, signedUrl: cached.url, cached: true });
+        }
+        if (signedUrlInflight[imagePath]) {
+          return signedUrlInflight[imagePath];
+        }
+        var p = inventoryStore.getReceiptImageUrl(imagePath, 300).then(function(res) {
+          delete signedUrlInflight[imagePath];
+          if (res && res.ok && res.signedUrl && /^https:\/\//i.test(res.signedUrl)) {
+            signedUrlCache[imagePath] = {
+              url: res.signedUrl,
+              expiresAt: Date.now() + 240 * 1000 // 4분 캐시 (5분 만료 전 안전 갱신)
+            };
+          }
+          return res;
+        }, function(err) {
+          delete signedUrlInflight[imagePath];
+          return { ok: false, signedUrl: null, errorMessage: String(err || "") };
+        });
+        signedUrlInflight[imagePath] = p;
+        return p;
+      }
+
+      function getReceiptsForItem(item, receipts) {
+        var list = Array.isArray(receipts) ? receipts : [];
+        if (!item) return [];
+        var matched = [];
+        for (var i = 0; i < list.length; i++) {
+          var r = list[i];
+          if (!r) continue;
+          var hit = (Array.isArray(r.addedItemIds) && r.addedItemIds.indexOf(item.id) !== -1) ||
+            Boolean(r.prevItemMap && r.prevItemMap[item.id]);
+          if (!hit && Array.isArray(r.items)) {
+            for (var j = 0; j < r.items.length; j++) {
+              if (r.items[j] && r.items[j].name === item.name) {
+                hit = true;
+                break;
+              }
+            }
+          }
+          if (hit) matched.push(r);
+        }
+        matched.sort(function(a, b) {
+          return String(b.purchaseDate || "").localeCompare(String(a.purchaseDate || ""));
+        });
+        return matched;
+      }
+
+      function findReceiptLineForItem(receipt, item) {
+        if (!receipt || !Array.isArray(receipt.items) || !item) return null;
+        for (var i = 0; i < receipt.items.length; i++) {
+          var line = receipt.items[i];
+          if (line && ((line.id && line.id === item.id) || line.name === item.name)) {
+            return line;
+          }
+        }
+        return null;
+      }
+
+      function supportsDesktopHover() {
+        return typeof window !== "undefined" &&
+          typeof window.matchMedia === "function" &&
+          window.matchMedia("(hover: hover) and (pointer: fine)").matches;
+      }
 
       function getThumb(item) {
         if (ITEM_IMAGES[item.id]) return ITEM_IMAGES[item.id];
@@ -1905,7 +2199,7 @@
           return;
         }
         var v = ensureReceiptViewer();
-        receiptViewerLastFocus = document.activeElement;
+        if (v.backdrop.hidden) receiptViewerLastFocus = document.activeElement;
         v.title.textContent = "🖼️ " + (receipt.storeName || "영수증") + " · " + (receipt.purchaseDate || "");
         v.body.replaceChildren();
         v.footer.replaceChildren();
@@ -1915,7 +2209,7 @@
           try { v.modal.focus({ preventScroll: true }); } catch (_) {}
         }, 20);
 
-        inventoryStore.getReceiptImageUrl(receipt.imagePath, 300).then(function(res) {
+        getCachedReceiptImageUrl(receipt.imagePath).then(function(res) {
           if (v.backdrop.hidden) return;
           v.body.replaceChildren();
           v.footer.replaceChildren();
@@ -1936,6 +2230,7 @@
           img.alt = (receipt.storeName || "영수증") + " " + (receipt.purchaseDate || "") + " 원본 이미지";
           img.referrerPolicy = "no-referrer";
           img.addEventListener("error", function() {
+            delete signedUrlCache[receipt.imagePath];
             v.body.replaceChildren();
             v.body.appendChild(el("div", "receipt-viewer-status", "이미지를 표시하지 못했어요. 링크가 만료되었거나 파일이 삭제되었을 수 있어요."));
           });
@@ -1948,6 +2243,410 @@
           openLink.rel = "noopener noreferrer";
           v.footer.appendChild(openLink);
         });
+      }
+
+      // 근거 영수증 목록/요약 모달 (복수 영수증 또는 이미지 미첨부 영수증용)
+      function openReceiptEvidenceModal(item, matchedReceipts) {
+        hideReceiptHoverCard();
+        var list = Array.isArray(matchedReceipts) ? matchedReceipts : [];
+        if (list.length === 0) return;
+
+        var v = ensureReceiptViewer();
+        receiptViewerLastFocus = document.activeElement;
+        v.title.textContent = "🧾 " + (item ? item.name : "품목") + " · 근거 영수증 (" + list.length + "건)";
+        v.body.replaceChildren();
+        v.footer.replaceChildren();
+
+        var wrap = el("div", "receipt-evidence-list");
+        for (var i = 0; i < list.length; i++) {
+          (function(r) {
+            var row = el("div", "receipt-evidence-row");
+            var info = el("div", "receipt-evidence-info");
+            var totalSum = (r.items || []).reduce(function(acc, it) { return acc + Number(it.price || 0); }, 0);
+            info.appendChild(el("div", "item-name", "🏪 " + (r.storeName || "마트") + " · 📅 " + (r.purchaseDate || "")));
+
+            var line = findReceiptLineForItem(r, item);
+            if (line) {
+              var badge = window.NuvoriModel.formatPackageBadge(line);
+              info.appendChild(
+                el(
+                  "div",
+                  "item-days",
+                  line.name + (badge ? (" " + badge) : "") + " · $" + Number(line.price || 0).toFixed(2) +
+                    " (영수증 총 $" + totalSum.toFixed(2) + ")"
+                )
+              );
+            } else {
+              info.appendChild(el("div", "item-days", (r.items || []).length + "개 품목 · 총 $" + totalSum.toFixed(2)));
+            }
+            row.appendChild(info);
+
+            if (r.imagePath) {
+              var viewBtn = el("button", "btn-primary btn-sm", "🖼️ 영수증 보기");
+              viewBtn.type = "button";
+              viewBtn.addEventListener("click", function() {
+                openReceiptImageViewer(r);
+              });
+              row.appendChild(viewBtn);
+            } else {
+              row.appendChild(el("span", "sub", "이미지 미첨부"));
+            }
+            wrap.appendChild(row);
+          })(list[i]);
+        }
+
+        v.body.appendChild(wrap);
+        v.footer.appendChild(el("span", "sub", "원본 이미지가 있는 영수증은 버튼을 눌러 크게 볼 수 있어요."));
+        v.backdrop.hidden = false;
+        setTimeout(function() {
+          try { v.modal.focus({ preventScroll: true }); } catch (_) {}
+        }, 20);
+      }
+
+      // 데스크톱 전용(hover: hover, pointer: fine) 250ms 디바운스 + 캐시 영수증 프리뷰
+      function ensureReceiptHoverCard() {
+        if (receiptHoverCard) return receiptHoverCard;
+        var card = el("div", "receipt-hover-card");
+        card.id = "receipt-hover-card";
+        card.setAttribute("role", "tooltip");
+        card.hidden = true;
+        card.addEventListener("mouseenter", function() {
+          if (hoverCloseTimer) {
+            clearTimeout(hoverCloseTimer);
+            hoverCloseTimer = null;
+          }
+        });
+        card.addEventListener("mouseleave", function() {
+          scheduleHideReceiptHoverCard();
+        });
+        document.body.appendChild(card);
+        window.addEventListener("scroll", hideReceiptHoverCard, { passive: true });
+        document.addEventListener("keydown", function(ev) {
+          if (ev.key === "Escape") hideReceiptHoverCard();
+        });
+        receiptHoverCard = card;
+        return card;
+      }
+
+      function hideReceiptHoverCard() {
+        hoverSeq++;
+        if (hoverOpenTimer) {
+          clearTimeout(hoverOpenTimer);
+          hoverOpenTimer = null;
+        }
+        if (hoverCloseTimer) {
+          clearTimeout(hoverCloseTimer);
+          hoverCloseTimer = null;
+        }
+        if (receiptHoverCard) {
+          receiptHoverCard.hidden = true;
+          receiptHoverCard.replaceChildren();
+        }
+      }
+
+      function scheduleHideReceiptHoverCard() {
+        if (hoverOpenTimer) {
+          clearTimeout(hoverOpenTimer);
+          hoverOpenTimer = null;
+        }
+        if (hoverCloseTimer) clearTimeout(hoverCloseTimer);
+        hoverCloseTimer = setTimeout(hideReceiptHoverCard, 140);
+      }
+
+      function positionHoverCard(card, anchorEl) {
+        var rect = anchorEl.getBoundingClientRect();
+        var cardW = 264;
+        var cardH = Math.min(340, card.offsetHeight || 280);
+        var left = rect.left - cardW - 10;
+        if (left < 12) {
+          left = Math.min(window.innerWidth - cardW - 12, Math.max(12, rect.right - cardW));
+        }
+        var top = rect.top - 12;
+        if (top + cardH > window.innerHeight - 12) {
+          top = Math.max(12, window.innerHeight - cardH - 12);
+        }
+        if (top < 12) top = 12;
+        card.style.left = Math.round(left) + "px";
+        card.style.top = Math.round(top) + "px";
+      }
+
+      function scheduleReceiptHover(anchorEl, item, matchedReceipts) {
+        if (!supportsDesktopHover()) return;
+        if (hoverCloseTimer) {
+          clearTimeout(hoverCloseTimer);
+          hoverCloseTimer = null;
+        }
+        if (hoverOpenTimer) clearTimeout(hoverOpenTimer);
+
+        hoverOpenTimer = setTimeout(function() {
+          hoverOpenTimer = null;
+          var list = Array.isArray(matchedReceipts) ? matchedReceipts : [];
+          if (!list.length || !document.body.contains(anchorEl)) return;
+
+          var target = null;
+          for (var i = 0; i < list.length; i++) {
+            if (list[i] && list[i].imagePath) { target = list[i]; break; }
+          }
+          if (!target) target = list[0];
+
+          var seq = ++hoverSeq;
+          var card = ensureReceiptHoverCard();
+          card.replaceChildren();
+
+          var headLabel = "🏪 " + (target.storeName || "마트") + " · " + (target.purchaseDate || "");
+          if (list.length > 1) headLabel += " 외 " + (list.length - 1) + "건";
+          card.appendChild(el("div", "receipt-hover-head", headLabel));
+
+          var line = findReceiptLineForItem(target, item);
+          if (line) {
+            var badge = window.NuvoriModel.formatPackageBadge(line);
+            card.appendChild(
+              el("div", "receipt-hover-meta", line.name + (badge ? (" " + badge) : "") + " · $" + Number(line.price || 0).toFixed(2))
+            );
+          }
+
+          if (target.imagePath) {
+            var imgSlot = el("div", "receipt-hover-meta", "영수증 미리보기 불러오는 중...");
+            card.appendChild(imgSlot);
+            card.appendChild(
+              el("div", "receipt-hover-hint", list.length > 1 ? "클릭하면 전체 " + list.length + "건 보기" : "클릭하면 크게 보기")
+            );
+            card.hidden = false;
+            positionHoverCard(card, anchorEl);
+
+            getCachedReceiptImageUrl(target.imagePath).then(function(res) {
+              if (seq !== hoverSeq || card.hidden) return;
+              if (res && res.ok && res.signedUrl && /^https:\/\//i.test(res.signedUrl)) {
+                var img = document.createElement("img");
+                img.className = "receipt-hover-img";
+                img.src = res.signedUrl;
+                img.alt = (target.storeName || "영수증") + " 미리보기";
+                img.referrerPolicy = "no-referrer";
+                img.addEventListener("load", function() {
+                  if (seq === hoverSeq && !card.hidden) positionHoverCard(card, anchorEl);
+                });
+                img.addEventListener("error", function() {
+                  delete signedUrlCache[target.imagePath];
+                  if (seq === hoverSeq && img.parentNode) {
+                    img.parentNode.replaceChild(el("div", "receipt-hover-meta", "이미지를 불러오지 못했어요."), img);
+                  }
+                });
+                if (imgSlot.parentNode) imgSlot.parentNode.replaceChild(img, imgSlot);
+              } else {
+                imgSlot.textContent = "원본 이미지를 미리 볼 수 없어요.";
+              }
+            });
+          } else {
+            var summaryItems = (target.items || []).slice(0, 4).map(function(it) {
+              return it.name + "($" + Number(it.price || 0).toFixed(2) + ")";
+            }).join(", ");
+            card.appendChild(el("div", "receipt-hover-meta", summaryItems || "품목 내역 없음"));
+            card.appendChild(el("div", "receipt-hover-hint", "이미지 미첨부 · 클릭하면 전체 내역 보기"));
+            card.hidden = false;
+            positionHoverCard(card, anchorEl);
+          }
+        }, 250);
+      }
+
+      // ====================================================================
+      // 📅 시점 선택 캘린더 모달 (날짜별 예상 부족 개수 컬러 배지)
+      // ====================================================================
+      function formatShortMonthDay(isoStr) {
+        if (typeof isoStr !== "string" || isoStr.length < 10) return isoStr || "";
+        return Number(isoStr.slice(5, 7)) + "/" + Number(isoStr.slice(8, 10));
+      }
+
+      function computeShortItemsForOffset(dayOffset, todayIso) {
+        var shortItems = [];
+        for (var i = 0; i < state.items.length; i++) {
+          var ev = window.NuvoriModel.evaluateItemAtDate(state.items[i], {
+            dayOffset: dayOffset,
+            todayIso: todayIso
+          });
+          if (ev.isShort) shortItems.push(state.items[i]);
+        }
+        return shortItems;
+      }
+
+      function openDayCalendarModal() {
+        hideReceiptHoverCard();
+        var v = ensureReceiptViewer();
+        receiptViewerLastFocus = document.activeElement;
+
+        var todayIso = getTodayIso();
+        var selectedIso = window.NuvoriModel.addDaysToIso(todayIso, state.dayOffset);
+        var todayYear = Number(todayIso.slice(0, 4));
+        var todayMonth = Number(todayIso.slice(5, 7)) - 1;
+        var viewYear = Number(selectedIso.slice(0, 4));
+        var viewMonth = Number(selectedIso.slice(5, 7)) - 1;
+        var minMonthKey = todayYear * 12 + todayMonth;
+        var maxMonthKey = minMonthKey + 3;
+        var MAX_SIM_DAYS = 90;
+
+        v.title.textContent = "📅 시점 선택 캘린더 · 날짜별 부족 예상";
+
+        function renderCalendarMonth() {
+          v.body.replaceChildren();
+          v.footer.replaceChildren();
+
+          var wrap = el("div", "day-cal-wrap");
+
+          var nav = el("div", "day-cal-nav");
+          var curKey = viewYear * 12 + viewMonth;
+          var prevBtn = el("button", "btn-sm", "◀ 이전 달");
+          prevBtn.type = "button";
+          prevBtn.disabled = curKey <= minMonthKey;
+          prevBtn.addEventListener("click", function() {
+            if (curKey <= minMonthKey) return;
+            viewMonth--;
+            if (viewMonth < 0) { viewMonth = 11; viewYear--; }
+            renderCalendarMonth();
+          });
+
+          var monthTitle = el("div", "day-cal-month", viewYear + "년 " + (viewMonth + 1) + "월");
+
+          var nextBtn = el("button", "btn-sm", "다음 달 ▶");
+          nextBtn.type = "button";
+          nextBtn.disabled = curKey >= maxMonthKey;
+          nextBtn.addEventListener("click", function() {
+            if (curKey >= maxMonthKey) return;
+            viewMonth++;
+            if (viewMonth > 11) { viewMonth = 0; viewYear++; }
+            renderCalendarMonth();
+          });
+
+          nav.appendChild(prevBtn);
+          nav.appendChild(monthTitle);
+          nav.appendChild(nextBtn);
+          wrap.appendChild(nav);
+
+          var wdRow = el("div", "day-cal-weekdays");
+          ["월", "화", "수", "목", "금", "토", "일"].forEach(function(w) {
+            wdRow.appendChild(el("div", "day-cal-wd", w));
+          });
+          wrap.appendChild(wdRow);
+
+          var previewEl = el("div", "day-cal-preview", "");
+          function setPreviewForOffset(offset, dateIso, shortList) {
+            if (state.items.length === 0) {
+              previewEl.textContent = "품목을 등록하면 날짜별 부족 개수가 컬러로 표시돼요.";
+              return;
+            }
+            var dLabel = formatShortMonthDay(dateIso) + (offset === 0 ? " (오늘)" : (" (+" + offset + "일)"));
+            if (shortList.length === 0) {
+              previewEl.textContent = dLabel + ": 부족한 품목 없음 — 여유 있어요";
+            } else {
+              var names = shortList.slice(0, 3).map(function(x) { return x.name; }).join(", ");
+              var extra = shortList.length > 3 ? (" 외 " + (shortList.length - 3) + "개") : "";
+              previewEl.textContent = dLabel + ": 부족 " + shortList.length + "개 (" + names + extra + ")";
+            }
+          }
+
+          var firstDayOfMonth = new Date(Date.UTC(viewYear, viewMonth, 1));
+          var mondayIdx = (firstDayOfMonth.getUTCDay() + 6) % 7; // 월=0 .. 일=6
+          var daysInMonth = new Date(Date.UTC(viewYear, viewMonth + 1, 0)).getUTCDate();
+
+          var grid = el("div", "day-cal-grid");
+          for (var pad = 0; pad < mondayIdx; pad++) {
+            grid.appendChild(el("div", "", ""));
+          }
+
+          var initialPreviewSet = false;
+          for (var day = 1; day <= daysInMonth; day++) {
+            (function(dNum) {
+              var mm = String(viewMonth + 1);
+              if (mm.length < 2) mm = "0" + mm;
+              var dd = String(dNum);
+              if (dd.length < 2) dd = "0" + dd;
+              var cellIso = viewYear + "-" + mm + "-" + dd;
+              var offset = window.NuvoriModel.daysBetweenIso(todayIso, cellIso);
+              var isDisabled = offset < 0 || offset > MAX_SIM_DAYS;
+
+              var cell = document.createElement("button");
+              cell.type = "button";
+              var cls = "day-cal-cell";
+              if (offset === 0) cls += " is-today";
+              if (offset === state.dayOffset) cls += " is-selected";
+              cell.className = cls;
+              cell.disabled = isDisabled;
+              cell.setAttribute("data-cal-date", cellIso);
+              cell.setAttribute("data-cal-offset", String(offset));
+
+              cell.appendChild(el("span", "day-cal-num", String(dNum)));
+
+              if (!isDisabled && state.items.length > 0) {
+                var shortItems = computeShortItemsForOffset(offset, todayIso);
+                var cnt = shortItems.length;
+                var badgeCls = cnt === 0
+                  ? "day-cal-badge day-cal-badge-ok"
+                  : (cnt <= 2 ? "day-cal-badge day-cal-badge-warn" : "day-cal-badge day-cal-badge-high");
+                cell.appendChild(el("span", badgeCls, String(cnt)));
+                cell.setAttribute("aria-label", cellIso + " 부족 예상 " + cnt + "개");
+
+                if (offset === state.dayOffset) {
+                  setPreviewForOffset(offset, cellIso, shortItems);
+                  initialPreviewSet = true;
+                }
+                cell.addEventListener("mouseenter", function() {
+                  setPreviewForOffset(offset, cellIso, shortItems);
+                });
+                cell.addEventListener("focus", function() {
+                  setPreviewForOffset(offset, cellIso, shortItems);
+                });
+              }
+
+              if (!isDisabled) {
+                cell.addEventListener("click", function() {
+                  state.dayOffset = offset;
+                  closeReceiptImageViewer();
+                  renderAll();
+                });
+              }
+              grid.appendChild(cell);
+            })(day);
+          }
+          wrap.appendChild(grid);
+
+          if (!initialPreviewSet) {
+            var curShort = computeShortItemsForOffset(state.dayOffset, todayIso);
+            setPreviewForOffset(state.dayOffset, selectedIso, curShort);
+          }
+          wrap.appendChild(previewEl);
+
+          var legend = el("div", "day-cal-legend");
+          var l1 = el("span", "day-cal-legend-item");
+          l1.appendChild(el("span", "day-cal-badge day-cal-badge-ok", "0"));
+          l1.appendChild(el("span", "", "충분"));
+          var l2 = el("span", "day-cal-legend-item");
+          l2.appendChild(el("span", "day-cal-badge day-cal-badge-warn", "1~2"));
+          l2.appendChild(el("span", "", "부족 시작"));
+          var l3 = el("span", "day-cal-legend-item");
+          l3.appendChild(el("span", "day-cal-badge day-cal-badge-high", "3+"));
+          l3.appendChild(el("span", "", "장보기 추천"));
+          legend.appendChild(l1);
+          legend.appendChild(l2);
+          legend.appendChild(l3);
+          wrap.appendChild(legend);
+
+          v.body.appendChild(wrap);
+
+          var resetTodayBtn = el("button", "btn-sm", "오늘(" + formatShortMonthDay(todayIso) + ")로 돌아가기");
+          resetTodayBtn.type = "button";
+          resetTodayBtn.disabled = state.dayOffset === 0;
+          resetTodayBtn.addEventListener("click", function() {
+            state.dayOffset = 0;
+            closeReceiptImageViewer();
+            renderAll();
+          });
+          v.footer.appendChild(el("span", "sub", "날짜를 누르면 해당 시점으로 바로 전환돼요."));
+          v.footer.appendChild(resetTodayBtn);
+        }
+
+        renderCalendarMonth();
+        v.backdrop.hidden = false;
+        setTimeout(function() {
+          try { v.modal.focus({ preventScroll: true }); } catch (_) {}
+        }, 20);
       }
 
       // ====================================================================
@@ -1996,6 +2695,9 @@
         state.items = res.nextState.items;
         state.receipts = res.nextState.receipts;
         state.pendingReceipt = null;
+        if (!res.wasEditing) {
+          state.dayOffset = 0;
+        }
         state.activeTab = "inventory";
         state.subMode = "inventory";
         renderAll();
@@ -2367,6 +3069,7 @@
 
       function renderDayButtons() {
         var wrap = document.getElementById("day-buttons");
+        if (!wrap) return;
         wrap.replaceChildren();
         wrap.appendChild(el("span", "sub", "시점:"));
 
@@ -2376,12 +3079,9 @@
           { d: 7, label: "+7일" },
           { d: 14, label: "+14일" }
         ];
-        var hasCustom = true;
+        var isCustomOffset = true;
         for (var k = 0; k < presets.length; k++) {
-          if (presets[k].d === state.dayOffset) hasCustom = false;
-        }
-        if (hasCustom) {
-          presets.push({ d: state.dayOffset, label: "+" + state.dayOffset + "일" });
+          if (presets[k].d === state.dayOffset) isCustomOffset = false;
         }
 
         for (var i = 0; i < presets.length; i++) {
@@ -2396,6 +3096,20 @@
             wrap.appendChild(btn);
           })(presets[i]);
         }
+
+        var selectedIso = window.NuvoriModel.addDaysToIso(getTodayIso(), state.dayOffset);
+        var calLabel = isCustomOffset
+          ? ("📅 " + formatShortMonthDay(selectedIso) + " (+" + state.dayOffset + "일)")
+          : "📅";
+        var calBtn = el("button", isCustomOffset ? "btn-primary btn-sm" : "btn-sm", calLabel);
+        calBtn.id = "btn-day-calendar";
+        calBtn.type = "button";
+        calBtn.setAttribute("aria-label", "날짜 캘린더로 시점 선택");
+        calBtn.title = "캘린더에서 날짜별 부족 개수 확인 및 선택";
+        calBtn.addEventListener("click", function() {
+          openDayCalendarModal();
+        });
+        wrap.appendChild(calBtn);
       }
 
       var receiptLogExpanded = false;
@@ -2884,6 +3598,15 @@
           "품목 " + state.items.length + "개 · 영수증 " + receiptCount + "건과 소진 예측 기준";
 
         // 절약 밴드
+        var savedLabelEl = document.getElementById("inv-saved-label");
+        if (savedLabelEl) {
+          if (state.dayOffset > 0) {
+            var simIso = window.NuvoriModel.addDaysToIso(getTodayIso(), state.dayOffset);
+            savedLabelEl.textContent = "시뮬레이션 기준 (+" + state.dayOffset + "일 · " + formatShortMonthDay(simIso) + ")";
+          } else {
+            savedLabelEl.textContent = "오늘 기준";
+          }
+        }
         document.getElementById("inv-saved-amount").textContent = "$" + summary.savedMoney.toFixed(2) + " 절약";
         document.getElementById("inv-saved-meta").textContent =
           "✅ 안 사도 되는 품목 " + summary.okEntries.length + "개";
@@ -2984,12 +3707,43 @@
           ));
           row.appendChild(outCell);
 
-          var rc = rows[i].receiptCount;
-          row.appendChild(el(
-            "div",
-            "cons-cell-basis cons-basis",
-            rc > 0 ? "영수증 " + rc + "건" : (item.isManuallyAdded ? "직접 추가" : "기본 추정")
-          ));
+          var matchedReceipts = getReceiptsForItem(item, state.receipts);
+          var rc = matchedReceipts.length;
+          if (rc > 0) {
+            var basisCell = el("div", "cons-cell-basis cons-basis");
+            var hasAnyImg = matchedReceipts.some(function(r) { return Boolean(r && r.imagePath); });
+            var basisBtn = el(
+              "button",
+              "cons-basis-btn",
+              (hasAnyImg ? "🖼️ " : "🧾 ") + "영수증 " + rc + "건"
+            );
+            basisBtn.type = "button";
+            basisBtn.setAttribute("aria-label", item.name + " 근거 영수증 " + rc + "건 보기");
+            (function(targetItem, targetReceipts, btnEl) {
+              btnEl.addEventListener("click", function() {
+                hideReceiptHoverCard();
+                if (targetReceipts.length === 1 && targetReceipts[0].imagePath) {
+                  openReceiptImageViewer(targetReceipts[0]);
+                } else {
+                  openReceiptEvidenceModal(targetItem, targetReceipts);
+                }
+              });
+              btnEl.addEventListener("mouseenter", function() {
+                scheduleReceiptHover(btnEl, targetItem, targetReceipts);
+              });
+              btnEl.addEventListener("mouseleave", function() {
+                scheduleHideReceiptHoverCard();
+              });
+            })(item, matchedReceipts, basisBtn);
+            basisCell.appendChild(basisBtn);
+            row.appendChild(basisCell);
+          } else {
+            row.appendChild(el(
+              "div",
+              "cons-cell-basis cons-cell-basis-static cons-basis",
+              item.isManuallyAdded ? "직접 추가" : "기본 추정"
+            ));
+          }
 
           table.appendChild(row);
         }
@@ -3591,6 +4345,8 @@
             renderHomeView();
             return;
           }
+          clearSignedUrlCache();
+          hideReceiptHoverCard();
           if (syncResult && syncResult.state) {
             state.items = syncResult.state.items;
             state.receipts = syncResult.state.receipts;
