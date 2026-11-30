@@ -17,6 +17,7 @@
   "use strict";
 
   var DEFAULT_STORAGE_KEY = "nuvori_poc_state_v2";
+  var DISMISSED_STORAGE_KEY = "nuvori_dismissed_v1";
   var RECEIPT_BUCKET = "receipts";
   var MAX_RECEIPT_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MB (matches 0004 bucket limit)
   var ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -295,7 +296,8 @@
       boughtDay: Math.round(boughtDay),
       manualNeedToBuy: Boolean(item.manualNeedToBuy),
       isManuallyAdded: Boolean(item.isManuallyAdded),
-      checkedForOrder: item.checkedForOrder !== false
+      checkedForOrder: item.checkedForOrder !== false,
+      dismissed: Boolean(item.dismissed)
     };
   }
 
@@ -409,6 +411,60 @@
       return Boolean(parsed && parsed.cloudSynced === true);
     }
 
+    function readDismissedMap() {
+      try {
+        if (!storage) return {};
+        var raw = storage.getItem(DISMISSED_STORAGE_KEY);
+        if (!raw) return {};
+        var parsed = JSON.parse(raw);
+        return (parsed && typeof parsed === "object") ? parsed : {};
+      } catch (_) {
+        return {};
+      }
+    }
+
+    function writeDismissedMap(map) {
+      try {
+        if (!storage) return;
+        storage.setItem(DISMISSED_STORAGE_KEY, JSON.stringify(map || {}));
+      } catch (_) {}
+    }
+
+    function clearDismissedMap() {
+      try {
+        if (!storage) return;
+        if (typeof storage.removeItem === "function") storage.removeItem(DISMISSED_STORAGE_KEY);
+        else storage.setItem(DISMISSED_STORAGE_KEY, "{}");
+      } catch (_) {}
+    }
+
+    function syncDismissedFromItems(items) {
+      var list = Array.isArray(items) ? items : [];
+      var map = {};
+      for (var i = 0; i < list.length; i++) {
+        var it = list[i];
+        if (it && it.dismissed && it.id && it.lastPurchaseDate) {
+          map[it.id + "|" + it.lastPurchaseDate] = true;
+        }
+      }
+      writeDismissedMap(map);
+    }
+
+    function applyDismissedToItems(items) {
+      var map = readDismissedMap();
+      var list = Array.isArray(items) ? items : [];
+      for (var i = 0; i < list.length; i++) {
+        var it = list[i];
+        if (!it || !it.id || !it.lastPurchaseDate) continue;
+        if (it.manualNeedToBuy) {
+          it.dismissed = false;
+        } else if (map[it.id + "|" + it.lastPurchaseDate] === true) {
+          it.dismissed = true;
+        }
+      }
+      return list;
+    }
+
     function saveAll(domainState, uiPrefs, todayIso, cloudSyncedFlag) {
       if (!storage) return false;
       var prev = readRaw();
@@ -417,6 +473,7 @@
         : Boolean(prev && prev.cloudSynced === true);
       var prefs = uiPrefs || loadUiPrefs();
       var normalized = normalizeDomainState(domainState, prefs.dayOffset, todayIso || getTodayIso());
+      syncDismissedFromItems(normalized.items);
       try {
         storage.setItem(storageKey, JSON.stringify({
           subMode: VALID_SUB_MODES.indexOf(prefs.subMode) !== -1 ? prefs.subMode : "inventory",
@@ -437,6 +494,8 @@
       loadUiPrefs: loadUiPrefs,
       loadDomainState: loadDomainState,
       isCloudSynced: isCloudSynced,
+      applyDismissedToItems: applyDismissedToItems,
+      clearDismissedMap: clearDismissedMap,
       saveAll: saveAll
     };
   }
@@ -1322,6 +1381,7 @@
           if (wasLoggedInSupabase) {
             // 로그아웃 시 원격 계정의 로컬 캐시된 인벤토리/영수증을 비워 공용 기기 유출을 방지한다
             var emptyState = { items: [], receipts: [] };
+            local.clearDismissedMap();
             local.saveAll(emptyState, local.loadUiPrefs(), todayIso, false);
             return {
               mode: mode,
@@ -1381,6 +1441,7 @@
           }
 
           mode = "supabase";
+          local.applyDismissedToItems(res.state.items);
           // 이미 클라우드 동기화가 완료된 브라우저(cloudSynced === true)라면
           // Supabase를 단일 진실 공급원(SSOT)으로 취급해 삭제·클린업된 예전 데이터가
           // localStorage에서 되살아나는(좀비 부활) 문제를 원천 차단한다.
@@ -1457,6 +1518,7 @@
       var refToday = todayIso || getTodayIso();
       var emptyState = { items: [], receipts: [] };
       var isAuthed = remote.hasAuthSession();
+      local.clearDismissedMap();
       local.saveAll(emptyState, local.loadUiPrefs(), refToday, isAuthed);
 
       if (remoteDisabledForSession || !isAuthed) {

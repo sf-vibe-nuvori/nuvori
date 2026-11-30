@@ -357,6 +357,50 @@
     return n;
   }
 
+  // BTYD(Buy 'Til You Die) 활성 스테이플 감쇠(Dormancy) 모델:
+  // - 소진 확률 P(Depleted)은 단조 증가하지만, 장기간 재구매가 없으면
+  //   "1회성/비정기/식단 변경 품목"일 확률이 커지므로 P(Active)를 주기 배수로 감쇠한다.
+  // - 1회 구매(k<=1): 0.75τ ~ 1.8τ 창구에서만 추천, 초과 시 자동 휴면(dormant).
+  // - 2회 이상 반복 구매(k>=2): 검증된 스테이플로 간주해 3.0τ까지 유지.
+  var DORMANT_MULTIPLIER_ONE_OFF = 1.8;
+  var DORMANT_MULTIPLIER_STAPLE = 3.0;
+  var DECAY_LAMBDA_ONE_OFF = 0.85;
+  var DECAY_LAMBDA_STAPLE = 0.35;
+
+  function computeActiveStapleState(elapsedDays, effectiveCycleDays, purchaseCount, options) {
+    var opts = options || {};
+    var cycle = Math.max(1, Math.round(Number(effectiveCycleDays) || 10));
+    var elapsed = Math.max(0, Number(elapsedDays) || 0);
+    var k = Math.max(0, Math.round(Number(purchaseCount) || 0));
+    var isRecurring = k >= 2;
+    var manualBuy = Boolean(opts.manualNeedToBuy);
+    var dismissed = Boolean(opts.dismissed);
+
+    var dormantAfterDays = isRecurring
+      ? Math.max(cycle + 7, Math.round(cycle * DORMANT_MULTIPLIER_STAPLE))
+      : Math.max(cycle + 3, Math.round(cycle * DORMANT_MULTIPLIER_ONE_OFF));
+
+    var pActive = 1.0;
+    if (dismissed && !manualBuy) {
+      pActive = 0.0;
+    } else if (elapsed > cycle) {
+      var excessCycles = (elapsed - cycle) / cycle;
+      var lambda = isRecurring ? DECAY_LAMBDA_STAPLE : DECAY_LAMBDA_ONE_OFF;
+      pActive = Math.exp(-lambda * excessCycles);
+    }
+
+    var isDormant = !manualBuy && (dismissed || elapsed > dormantAfterDays);
+
+    return {
+      purchaseCount: k,
+      isRecurringStaple: isRecurring || manualBuy,
+      dormantAfterDays: dormantAfterDays,
+      pActive: pActive,
+      isDormant: isDormant,
+      dormantReason: isDormant ? (dismissed ? "dismissed" : (isRecurring ? "lapsed_staple" : "one_off_expired")) : null
+    };
+  }
+
   // DB 친화적 절대일 기반 평가 함수 (UI 상태에 의존하지 않음)
   function evaluateItemAtDate(item, options) {
     var opts = options || {};
@@ -377,22 +421,50 @@
       elapsed = 0;
     }
 
+    var purchaseCount = typeof opts.purchaseCount === "number"
+      ? opts.purchaseCount
+      : (Array.isArray(opts.receipts) ? countReceiptsForItem(item, opts.receipts) : 1);
+
     var scaleInfo = computePackageScale(item || {});
     var effectiveCycle = scaleInfo.effectiveCycleDays;
     var belief = computeHsmmBelief(elapsed, effectiveCycle);
     var shortThresholdDay = Math.round(effectiveCycle * 0.75);
-    var isShort = Boolean(item && item.manualNeedToBuy) ||
+    var manualBuy = Boolean(item && item.manualNeedToBuy);
+    var dismissed = Boolean(item && item.dismissed);
+
+    var activeInfo = computeActiveStapleState(elapsed, effectiveCycle, purchaseCount, {
+      manualNeedToBuy: manualBuy,
+      dismissed: dismissed
+    });
+
+    var isDepletedSoon = manualBuy ||
       (belief.pDepleted >= 0.24) ||
       (elapsed >= shortThresholdDay);
+    var isShort = !activeInfo.isDormant && isDepletedSoon;
+    var pBuyNow = activeInfo.isDormant
+      ? 0.0
+      : (manualBuy ? 1.0 : Math.min(1.0, Math.max(0.0, belief.pDepleted * activeInfo.pActive)));
+
     var stage = getHsmmStage(belief);
     var estimatedDaysLeft = Math.max(0, Math.round(effectiveCycle - elapsed));
     var daysUntilShort = Math.max(0, shortThresholdDay - elapsed);
-    var status = (item && item.manualNeedToBuy) ? "manual_buy" : (isShort ? "short" : "ok");
+    var status = activeInfo.isDormant
+      ? "dormant"
+      : (manualBuy ? "manual_buy" : (isShort ? "short" : "ok"));
+    var buyTier = isShort ? (activeInfo.isRecurringStaple ? "staple" : "one_off") : null;
 
     return {
       elapsed: elapsed,
       belief: belief,
       isShort: isShort,
+      isDormant: activeInfo.isDormant,
+      dormantReason: activeInfo.dormantReason,
+      dormantAfterDays: activeInfo.dormantAfterDays,
+      pActive: activeInfo.pActive,
+      pBuyNow: pBuyNow,
+      purchaseCount: activeInfo.purchaseCount,
+      isRecurringStaple: activeInfo.isRecurringStaple,
+      buyTier: buyTier,
       status: status,
       stage: stage,
       baseCycleDays: scaleInfo.baseCycleDays,
@@ -412,14 +484,23 @@
 
     var entries = [];
     var shortEntries = [];
+    var stapleBuyEntries = [];
+    var oneOffBuyEntries = [];
     var okEntries = [];
+    var dormantEntries = [];
     var savedMoney = 0.0;
     var estimatedBuyCost = 0.0;
 
     for (var i = 0; i < itemList.length; i++) {
       var item = itemList[i];
       if (!item) continue;
-      var ev = evaluateItemAtDate(item, opts);
+      var rc = countReceiptsForItem(item, receiptList);
+      var ev = evaluateItemAtDate(item, {
+        dayOffset: opts.dayOffset,
+        todayIso: opts.todayIso,
+        asOfDateIso: opts.asOfDateIso,
+        purchaseCount: rc
+      });
       var entry = {
         item: item,
         ev: ev,
@@ -427,12 +508,18 @@
         effectiveCycleDays: ev.effectiveCycleDays,
         estimatedDaysLeft: ev.estimatedDaysLeft,
         daysUntilShort: ev.daysUntilShort,
-        receiptCount: countReceiptsForItem(item, receiptList),
-        status: ev.status
+        receiptCount: rc,
+        status: ev.status,
+        buyTier: ev.buyTier,
+        isDormant: ev.isDormant
       };
       entries.push(entry);
-      if (ev.isShort) {
+      if (ev.isDormant) {
+        dormantEntries.push(entry);
+      } else if (ev.isShort) {
         shortEntries.push(entry);
+        if (ev.buyTier === "staple") stapleBuyEntries.push(entry);
+        else oneOffBuyEntries.push(entry);
         estimatedBuyCost += Number(item.price) || 0;
       } else {
         okEntries.push(entry);
@@ -440,10 +527,18 @@
       }
     }
 
-    shortEntries.sort(function (a, b) {
+    function sortShort(a, b) {
+      // 검증된 스테이플 우선, 같은 티어 내에서는 주기 대비 경과 비율이 높은 순
+      if (a.buyTier !== b.buyTier) {
+        return a.buyTier === "staple" ? -1 : 1;
+      }
       return (b.ev.elapsed / Math.max(1, b.effectiveCycleDays)) -
         (a.ev.elapsed / Math.max(1, a.effectiveCycleDays));
-    });
+    }
+
+    shortEntries.sort(sortShort);
+    stapleBuyEntries.sort(sortShort);
+    oneOffBuyEntries.sort(sortShort);
 
     var useSoonEntries = okEntries
       .filter(function (e) { return e.effectiveCycleDays <= 14; })
@@ -459,23 +554,30 @@
     return {
       entries: entries,
       shortEntries: shortEntries,
+      stapleBuyEntries: stapleBuyEntries,
+      oneOffBuyEntries: oneOffBuyEntries,
       okEntries: okEntries,
+      dormantEntries: dormantEntries,
       useSoonEntries: useSoonEntries,
       savedMoney: savedMoney,
       estimatedBuyCost: estimatedBuyCost,
       totalCount: entries.length,
       toBuyCount: shortEntries.length,
-      okCount: okEntries.length
+      okCount: okEntries.length,
+      dormantCount: dormantEntries.length
     };
   }
 
   var api = {
     SUPPORTED_SIZE_UNITS: SUPPORTED_SIZE_UNITS,
+    DORMANT_MULTIPLIER_ONE_OFF: DORMANT_MULTIPLIER_ONE_OFF,
+    DORMANT_MULTIPLIER_STAPLE: DORMANT_MULTIPLIER_STAPLE,
     normalizeSizeUnit: normalizeSizeUnit,
     normalizePackageSize: normalizePackageSize,
     inferDefaultBaselineSize: inferDefaultBaselineSize,
     computePackageScale: computePackageScale,
     computeEffectiveCycleDays: computeEffectiveCycleDays,
+    computeActiveStapleState: computeActiveStapleState,
     formatPackageBadge: formatPackageBadge,
     computeHsmmBelief: computeHsmmBelief,
     inferCycleDaysByName: inferCycleDaysByName,

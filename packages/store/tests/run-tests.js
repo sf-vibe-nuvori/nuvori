@@ -440,6 +440,39 @@ async function runAll() {
   var ssotRes = await reloadAfterClean.onSessionChange(cleanSession, 0, "2026-11-30");
   assert(ssotRes.state.items.length === 0 && ssotRes.state.receipts.length === 0 && cleanSb._db.receipts.length === 0,
     "cloudSynced=true 브라우저는 삭제된 예전 데이터를 localStorage에서 부활시키지 않음");
+
+  // 6) '안 살래요'(dismissed=true) 새로고침 생존 + 재구매(lastPurchaseDate 변경) 시 자동 해제
+  var dMem = makeMemoryStorage();
+  var dSb = makeMockSupabase({ schemaMissing: false });
+  var dStore = storeLib.createStore({
+    storage: dMem,
+    getSupabaseClient: function () { return dSb; },
+    getSession: function () { return cleanSession; }
+  });
+  await dStore.onSessionChange(cleanSession, 0, "2026-11-30");
+  await dStore.saveSync({
+    items: [{ id: "d_milk", name: "우유", price: 5.0, lastStore: "TJ", lastPurchaseDate: "2026-11-30", quantity: 1, cycleDays: 7, boughtDay: 0, dismissed: true }],
+    receipts: []
+  }, { subMode: "inventory", recipeMode: "list", dayOffset: 0 }, "2026-11-30");
+
+  // 새로고침 시뮬레이션: 원격 DB에는 dismissed 컬럼이 없어도 nuvori_dismissed_v1으로 유지
+  var dStoreReload = storeLib.createStore({
+    storage: dMem,
+    getSupabaseClient: function () { return dSb; },
+    getSession: function () { return cleanSession; }
+  });
+  var dReloadRes = await dStoreReload.onSessionChange(cleanSession, 0, "2026-11-30");
+  assert(dReloadRes.state.items[0].dismissed === true, "dismissed=true가 cloudSynced 새로고침 후에도 유지됨");
+
+  // 재구매로 purchased_at이 2026-12-10으로 바뀌면 dismissed 자동 해제!
+  dSb._db.inventory_items[0].purchased_at = "2026-12-10T00:00:00Z";
+  var dStoreRepurchase = storeLib.createStore({
+    storage: dMem,
+    getSupabaseClient: function () { return dSb; },
+    getSession: function () { return cleanSession; }
+  });
+  var dRepRes = await dStoreRepurchase.onSessionChange(cleanSession, 0, "2026-12-10");
+  assert(dRepRes.state.items[0].dismissed === false, "재구매(lastPurchaseDate 변경) 시 dismissed 자동 해제");
   console.log("  -> OK\n");
 
   console.log("========================================");

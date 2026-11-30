@@ -456,6 +456,7 @@
         found.manualNeedToBuy = false;
         found.isManuallyAdded = false;
         found.checkedForOrder = true;
+        found.dismissed = false;
       } else {
         var newId = n.id || ("custom_" + nowMs + "_" + i);
         addedItemIds.push(newId);
@@ -481,7 +482,8 @@
           boughtDay: computedBoughtDay,
           manualNeedToBuy: false,
           isManuallyAdded: false,
-          checkedForOrder: true
+          checkedForOrder: true,
+          dismissed: false
         });
       }
     }

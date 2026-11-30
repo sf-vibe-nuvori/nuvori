@@ -221,6 +221,11 @@
         },
         "checkedForOrder": {
           "type": "boolean"
+        },
+        "dismissed": {
+          "type": "boolean",
+          "default": false,
+          "description": "사용자가 '안 살래요'로 현재 구매 주기 추천에서 숨겼는지 여부 (재구매 시 자동 false 복귀)"
         }
       }
     }

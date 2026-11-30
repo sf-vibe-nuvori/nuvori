@@ -1500,6 +1500,39 @@
       align-items: center;
       gap: 4px;
     }
+
+    /* 2단 쇼핑 리스트 섹션 & 휴면(Dormant) 접힘 영역 */
+    .buy-tier-label {
+      font-size: var(--font-small);
+      font-weight: 700;
+      color: var(--muted-foreground);
+      padding: 4px 2px 2px;
+    }
+    .dormant-fold {
+      margin-top: 8px;
+      border: 1px dashed var(--border-strong);
+      border-radius: var(--radius-md);
+      padding: 10px 12px;
+      background: var(--background);
+    }
+    .dormant-fold summary {
+      cursor: pointer;
+      font-size: var(--font-small);
+      font-weight: 700;
+      color: var(--muted-foreground);
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .dormant-fold summary::-webkit-details-marker { display: none; }
+    .dormant-fold-list {
+      margin-top: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
   </style>
   <!-- 계정 UI (로그인 시트 + 상단 계정 칩) — index.html 디자인 교체와 독립적으로 유지 -->
   <link rel="stylesheet" href="auth.css">
@@ -1876,7 +1909,9 @@
               missing.push({ name: kw, status: "없음" });
             } else {
               var ev = evaluateItem(found);
-              if (ev.isShort) {
+              if (ev.isDormant) {
+                missing.push({ name: kw, status: "없음" });
+              } else if (ev.isShort) {
                 missing.push({ name: kw, status: "부족" });
               } else {
                 inStock.push(found.name);
@@ -1896,6 +1931,7 @@
           if (state.items[i].name === trimmed) {
             state.items[i].manualNeedToBuy = true;
             state.items[i].checkedForOrder = true;
+            state.items[i].dismissed = false;
             return true;
           }
         }
@@ -2072,7 +2108,8 @@
       function evaluateItem(item) {
         return window.NuvoriModel.evaluateItemAtDate(item, {
           dayOffset: state.dayOffset,
-          todayIso: getTodayIso()
+          todayIso: getTodayIso(),
+          purchaseCount: countReceiptsForItem(item)
         });
       }
 
@@ -2101,7 +2138,24 @@
         info.appendChild(el("div", "item-days", formatDaysAgo(item, ev.elapsed)));
         left.appendChild(info);
         card.appendChild(left);
-        if (ev.isShort) {
+        if (ev.isDormant) {
+          var dormantRight = el("div", "btn-group");
+          dormantRight.appendChild(
+            el("span", "sub", ev.dormantReason === "dismissed" ? "💤 숨김" : "💤 휴면")
+          );
+          var reactivateBtn = el("button", "btn-sm", "다시 담기");
+          reactivateBtn.type = "button";
+          reactivateBtn.addEventListener("click", function() {
+            item.dismissed = false;
+            item.manualNeedToBuy = true;
+            item.checkedForOrder = true;
+            showToast("🛒 '" + item.name + "'을(를) 쇼핑 리스트에 다시 담았어요.");
+            renderAll();
+            persistDomainState();
+          });
+          dormantRight.appendChild(reactivateBtn);
+          card.appendChild(dormantRight);
+        } else if (ev.isShort) {
           card.appendChild(el("span", "pill pill-short", "⚠️ 부족하다"));
         } else {
           card.appendChild(el("span", "pill pill-skip", "✅ 안 사도 된다"));
@@ -2464,7 +2518,8 @@
         for (var i = 0; i < state.items.length; i++) {
           var ev = window.NuvoriModel.evaluateItemAtDate(state.items[i], {
             dayOffset: dayOffset,
-            todayIso: todayIso
+            todayIso: todayIso,
+            purchaseCount: countReceiptsForItem(state.items[i])
           });
           if (ev.isShort) shortItems.push(state.items[i]);
         }
@@ -3043,6 +3098,7 @@
           found.manualNeedToBuy = true;
           found.isManuallyAdded = true;
           found.checkedForOrder = true;
+          found.dismissed = false;
           if (!isNaN(parsedPrice) && parsedPrice > 0) {
             found.price = parsedPrice;
           }
@@ -3454,6 +3510,7 @@
             it.lastPurchaseDate = orderDateIso;
             it.manualNeedToBuy = false;
             it.isManuallyAdded = false;
+            it.dismissed = false;
             orderedCount++;
             totalPaid += it.price;
           }
@@ -3475,10 +3532,16 @@
         invContainer.replaceChildren();
         buyList.replaceChildren();
 
-        var shortCount = 0;
-        var skipCount = 0;
-        var savedMoney = 0.0;
-        var buyEntries = [];
+        var summary = computeInventorySummary();
+        var shortCount = summary.shortEntries.length;
+        var skipCount = summary.okEntries.length;
+        var dormantCount = summary.dormantEntries.length;
+        var activeCount = shortCount + skipCount;
+        var savedMoney = summary.savedMoney;
+
+        if (inventoryFilter === "dormant" && dormantCount === 0) {
+          inventoryFilter = "all";
+        }
 
         if (state.items.length === 0) {
           var invEmpty = el(
@@ -3489,31 +3552,54 @@
           invEmpty.style.padding = "20px";
           invEmpty.style.textAlign = "center";
           invContainer.appendChild(invEmpty);
-        }
-
-        for (var i = 0; i < state.items.length; i++) {
-          var item = state.items[i];
-          var ev = evaluateItem(item);
-
-          if (ev.isShort) {
-            shortCount++;
-            buyEntries.push({ item: item, ev: ev });
-          } else {
-            skipCount++;
-            savedMoney += item.price;
+        } else {
+          var renderedActive = 0;
+          for (var i = 0; i < summary.entries.length; i++) {
+            var entry = summary.entries[i];
+            if (inventoryFilter === "short" && !entry.ev.isShort) continue;
+            if (inventoryFilter === "ok" && (entry.ev.isShort || entry.ev.isDormant)) continue;
+            if (inventoryFilter === "dormant" && !entry.ev.isDormant) continue;
+            if (inventoryFilter === "all" && entry.ev.isDormant) continue;
+            invContainer.appendChild(createInventoryItemCard(entry.item, entry.ev));
+            renderedActive++;
           }
 
-          // v2 필터 칩 (전체 / ⚠️ 부족 / ✅ 충분) — 표시만 거르고 집계는 전체 기준
-          if (inventoryFilter === "short" && !ev.isShort) continue;
-          if (inventoryFilter === "ok" && ev.isShort) continue;
-          invContainer.appendChild(createInventoryItemCard(item, ev));
+          if (renderedActive === 0 && inventoryFilter !== "all") {
+            var emptyFilterMsg = el("div", "sub preview-empty", "이 조건에 맞는 품목이 없어요.");
+            invContainer.appendChild(emptyFilterMsg);
+          }
+
+          if (inventoryFilter === "all" && dormantCount > 0) {
+            if (renderedActive === 0) {
+              var allDormantNote = el(
+                "div",
+                "sub preview-empty",
+                "현재 활성 품목은 없고, 지난 구매 품목 " + dormantCount + "개가 아래 휴면 영역에 보관되어 있어요."
+              );
+              invContainer.appendChild(allDormantNote);
+            }
+            var fold = document.createElement("details");
+            fold.className = "dormant-fold";
+            var foldSummary = document.createElement("summary");
+            foldSummary.appendChild(
+              el("span", "", "💤 휴면 · 지난 품목 (" + dormantCount + "개) — 재구매 창구가 지나 추천에서 자동 제외됨")
+            );
+            foldSummary.appendChild(el("span", "", "펼치기 ▾"));
+            fold.appendChild(foldSummary);
+            var foldList = el("div", "dormant-fold-list");
+            for (var dm = 0; dm < summary.dormantEntries.length; dm++) {
+              foldList.appendChild(createInventoryItemCard(summary.dormantEntries[dm].item, summary.dormantEntries[dm].ev));
+            }
+            fold.appendChild(foldList);
+            invContainer.appendChild(fold);
+          }
         }
 
         var btnInv = document.getElementById("toggle-inventory");
         var btnBuy = document.getElementById("toggle-buy");
         var btnRcpt = document.getElementById("toggle-receipt");
         var btnChatInv = document.getElementById("toggle-chat-inv");
-        btnInv.textContent = "🥬 인벤토리 (" + state.items.length + ")";
+        btnInv.textContent = "🥬 인벤토리 (" + activeCount + ")";
         btnBuy.textContent = "🛒 쇼핑 (" + shortCount + ")";
         btnInv.className = state.subMode === "inventory" ? "seg-btn active" : "seg-btn";
         btnBuy.className = state.subMode === "buy" ? "seg-btn active" : "seg-btn";
@@ -3530,7 +3616,8 @@
         badge.className = "sub";
         badge.style.fontWeight = "700";
         if (state.subMode === "inventory") {
-          badge.textContent = "⚠️ 부족 " + shortCount + "개 · ✅ 충분 " + skipCount + "개";
+          badge.textContent = "⚠️ 부족 " + shortCount + "개 · ✅ 충분 " + skipCount + "개" +
+            (dormantCount > 0 ? (" · 💤 휴면 " + dormantCount + "개") : "");
         } else if (state.subMode === "buy") {
           badge.textContent = "✅ 안 사도 되는 " + skipCount + "개로 $" + savedMoney.toFixed(2) + " 절약";
         } else if (state.subMode === "receipt") {
@@ -3540,71 +3627,107 @@
         }
 
         var orderTotal = 0.0;
-        if (buyEntries.length === 0) {
+        if (summary.shortEntries.length === 0) {
           var empty = el(
             "div",
             "sub",
             state.items.length === 0
               ? "쇼핑 리스트가 비어 있어요. 먼저 🥬 인벤토리에 품목을 추가하면 소진 예측으로 사야 할 것을 자동으로 담아드립니다."
-              : "지금은 사야 할 품목이 없어요! 재료가 모두 충분합니다 🎉 상단 [+7일]·[+14일] 버튼으로 미래 시점의 소진 예측을 미리 확인해 보세요."
+              : (dormantCount > 0
+                ? "지금 주기에 꼭 사야 할 품목이 없어요! (오래전 1회 구매 품목 " + dormantCount + "개는 노이즈 방지를 위해 휴면 처리됨)"
+                : "지금은 사야 할 품목이 없어요! 재료가 모두 충분합니다 🎉 시점 버튼이나 📅 캘린더로 미래 소진 예상을 미리 확인해 보세요.")
           );
           empty.style.padding = "20px";
           empty.style.textAlign = "center";
           buyList.appendChild(empty);
         } else {
-          for (var b = 0; b < buyEntries.length; b++) {
-            (function(entry) {
-              var row = el("label", "item-card");
-              row.style.cursor = "pointer";
-              var left = el("div", "item-left");
+          function appendBuyTier(tierLabel, entries, allowDismiss) {
+            if (!entries || entries.length === 0) return;
+            buyList.appendChild(el("div", "buy-tier-label", tierLabel));
+            for (var b = 0; b < entries.length; b++) {
+              (function(entry) {
+                var row = el("label", "item-card");
+                row.style.cursor = "pointer";
+                var left = el("div", "item-left");
 
-              var cb = document.createElement("input");
-              cb.type = "checkbox";
-              cb.checked = entry.item.checkedForOrder !== false;
-              cb.addEventListener("change", function() {
-                entry.item.checkedForOrder = cb.checked;
-                renderMainView();
-                persistDomainState();
-              });
-              left.appendChild(cb);
-              left.appendChild(createThumbImg(entry.item));
+                var cb = document.createElement("input");
+                cb.type = "checkbox";
+                cb.checked = entry.item.checkedForOrder !== false;
+                cb.addEventListener("change", function() {
+                  entry.item.checkedForOrder = cb.checked;
+                  renderMainView();
+                  persistDomainState();
+                });
+                left.appendChild(cb);
+                left.appendChild(createThumbImg(entry.item));
 
-              var info = el("div", "item-info");
-              info.appendChild(el("div", "item-name", entry.item.name));
-              info.appendChild(el("div", "item-days", formatDaysAgo(entry.item, entry.ev.elapsed)));
-              left.appendChild(info);
-              row.appendChild(left);
+                var info = el("div", "item-info");
+                info.appendChild(el("div", "item-name", entry.item.name));
+                info.appendChild(el("div", "item-days", formatDaysAgo(entry.item, entry.ev.elapsed)));
+                left.appendChild(info);
+                row.appendChild(left);
 
-              var right = el("div", "btn-group");
-              right.appendChild(el("span", "pill pill-buy", "🛒 사야 한다"));
-              right.appendChild(el("span", "item-name", "$" + entry.item.price.toFixed(2)));
-              row.appendChild(right);
+                var right = el("div", "btn-group");
+                right.appendChild(el("span", "pill pill-buy", "🛒 사야 한다"));
+                right.appendChild(el("span", "item-name", "$" + entry.item.price.toFixed(2)));
+                if (allowDismiss) {
+                  var dismissBtn = el("button", "btn-sm", "안 살래요");
+                  dismissBtn.type = "button";
+                  dismissBtn.setAttribute("aria-label", entry.item.name + " 이번 추천에서 숨기기");
+                  dismissBtn.addEventListener("click", function(evClick) {
+                    evClick.preventDefault();
+                    evClick.stopPropagation();
+                    entry.item.dismissed = true;
+                    entry.item.manualNeedToBuy = false;
+                    entry.item.checkedForOrder = false;
+                    showToast("💤 '" + entry.item.name + "'을(를) 이번 추천에서 숨겼어요. 다음에 다시 사면 자동으로 돌아옵니다.");
+                    renderAll();
+                    persistDomainState();
+                  });
+                  right.appendChild(dismissBtn);
+                }
+                row.appendChild(right);
 
-              buyList.appendChild(row);
+                buyList.appendChild(row);
 
-              if (entry.item.checkedForOrder !== false) {
-                orderTotal += entry.item.price;
-              }
-            })(buyEntries[b]);
+                if (entry.item.checkedForOrder !== false) {
+                  orderTotal += entry.item.price;
+                }
+              })(entries[b]);
+            }
           }
+
+          appendBuyTier(
+            "🔁 꼭 살 것 · 반복 구매 / 직접 추가 (" + summary.stapleBuyEntries.length + ")",
+            summary.stapleBuyEntries,
+            false
+          );
+          appendBuyTier(
+            "💡 다시 살까요? · 1회 구매 소진 창구 (" + summary.oneOffBuyEntries.length + ")",
+            summary.oneOffBuyEntries,
+            true
+          );
         }
 
         document.getElementById("checkout-total").textContent = "$" + orderTotal.toFixed(2);
-        renderInventoryExtras();
+        renderInventoryExtras(summary);
         saveUiPrefsOnly();
       }
 
       // ====================================================================
       // v2 인벤토리 부가 영역: 페이지 헤더 · 절약 밴드 · 필터 칩 · 📈 소비 패턴 · 사이드 패널
       // ====================================================================
-      var inventoryFilter = "all"; // 세션 변수 (localStorage 저장 안 함): "all" | "short" | "ok"
+      var inventoryFilter = "all"; // 세션 변수 (localStorage 저장 안 함): "all" | "short" | "ok" | "dormant"
 
-      function renderInventoryExtras() {
-        var summary = computeInventorySummary();
+      function renderInventoryExtras(precomputedSummary) {
+        var summary = precomputedSummary || computeInventorySummary();
         var receiptCount = Array.isArray(state.receipts) ? state.receipts.length : 0;
+        var activeCount = summary.shortEntries.length + summary.okEntries.length;
 
         document.getElementById("inv-page-sub").textContent =
-          "품목 " + state.items.length + "개 · 영수증 " + receiptCount + "건과 소진 예측 기준";
+          "활성 품목 " + activeCount + "개" +
+          (summary.dormantCount > 0 ? (" · 휴면 " + summary.dormantCount + "개") : "") +
+          " · 영수증 " + receiptCount + "건 기준";
 
         // 절약 밴드
         var savedLabelEl = document.getElementById("inv-saved-label");
@@ -3629,10 +3752,13 @@
         chipsWrap.replaceChildren();
         chipsWrap.classList.toggle("hidden", state.subMode !== "inventory");
         var chips = [
-          { key: "all", label: "전체 " + state.items.length },
+          { key: "all", label: "활성 " + activeCount },
           { key: "short", label: "⚠️ 부족 " + summary.shortEntries.length },
           { key: "ok", label: "✅ 충분 " + summary.okEntries.length }
         ];
+        if (summary.dormantCount > 0) {
+          chips.push({ key: "dormant", label: "💤 휴면 " + summary.dormantCount });
+        }
         for (var c = 0; c < chips.length; c++) {
           (function(chip) {
             var btn = el("button", inventoryFilter === chip.key ? "fchip active" : "fchip", chip.label);
@@ -3659,8 +3785,9 @@
 
         var rows = summary.entries.filter(function(e) {
           if (inventoryFilter === "short") return e.ev.isShort;
-          if (inventoryFilter === "ok") return !e.ev.isShort;
-          return true;
+          if (inventoryFilter === "ok") return !e.ev.isShort && !e.ev.isDormant;
+          if (inventoryFilter === "dormant") return e.ev.isDormant;
+          return !e.ev.isDormant;
         });
         rows.sort(function(a, b) {
           return (a.estimatedDaysLeft) - (b.estimatedDaysLeft);
@@ -3668,7 +3795,15 @@
 
         wrap.appendChild(el("div", "section-label", "📈 소비 패턴 · 영수증으로 추정"));
         if (rows.length === 0) {
-          wrap.appendChild(el("div", "sub preview-empty", "이 조건에 맞는 품목이 없어요."));
+          wrap.appendChild(
+            el(
+              "div",
+              "sub preview-empty",
+              inventoryFilter === "all" && summary.dormantCount > 0
+                ? "활성 소비 패턴이 없어요. (지난 품목 " + summary.dormantCount + "개는 💤 휴면 탭에서 볼 수 있어요)"
+                : "이 조건에 맞는 품목이 없어요."
+            )
+          );
           return;
         }
 
@@ -3711,8 +3846,10 @@
           var outCell = el("div", "cons-cell-out");
           outCell.appendChild(el(
             "span",
-            ev.isShort ? "rpill rpill-warn" : "rpill",
-            remain === 0 ? "지금 소진" : "약 " + remain + "일 후"
+            ev.isDormant ? "rpill" : (ev.isShort ? "rpill rpill-warn" : "rpill"),
+            ev.isDormant
+              ? (ev.dormantReason === "dismissed" ? "숨김" : "휴면")
+              : (remain === 0 ? "지금 소진" : "약 " + remain + "일 후")
           ));
           row.appendChild(outCell);
 
@@ -4010,6 +4147,7 @@
               state.items[i].manualNeedToBuy = true;
               state.items[i].isManuallyAdded = true;
               state.items[i].checkedForOrder = true;
+              state.items[i].dismissed = false;
               depletedItemName = state.items[i].name;
               break;
             }
@@ -4045,6 +4183,7 @@
         for (var i = 0; i < state.items.length; i++) {
           var item = state.items[i];
           var ev = evaluateItem(item);
+          if (ev.isDormant) continue;
           if (ev.isShort) {
             if (intentResult.lowConsumptionWeek && item.cycleDays <= 6 && !item.manualNeedToBuy) {
               holdPerishables.push(item);
