@@ -3807,9 +3807,10 @@
           return;
         }
 
+        var isFutureView = state.dayOffset > 0;
         var table = el("div", "cons-table");
         var head = el("div", "cons-row cons-th");
-        ["품목", "남은 양 (추정)", "소비 속도", "소진 예상", "근거"].forEach(function(h) {
+        ["품목", "남은 양 (추정)", "소비 속도", isFutureView ? "상태" : "소진 예상", "근거"].forEach(function(h) {
           head.appendChild(el("div", "", h));
         });
         table.appendChild(head);
@@ -3844,13 +3845,26 @@
           row.appendChild(el("div", "cons-cell-speed cons-speed", speedText));
 
           var outCell = el("div", "cons-cell-out");
-          outCell.appendChild(el(
-            "span",
-            ev.isDormant ? "rpill" : (ev.isShort ? "rpill rpill-warn" : "rpill"),
-            ev.isDormant
+          var outClass;
+          var outText;
+          if (isFutureView) {
+            if (ev.isDormant) {
+              outClass = "rpill";
+              outText = "불필요";
+            } else if (ev.isShort) {
+              outClass = "rpill rpill-warn";
+              outText = "소진";
+            } else {
+              outClass = "rpill rpill-ok";
+              outText = "보유";
+            }
+          } else {
+            outClass = ev.isDormant ? "rpill" : (ev.isShort ? "rpill rpill-warn" : "rpill");
+            outText = ev.isDormant
               ? (ev.dormantReason === "dismissed" ? "숨김" : "휴면")
-              : (remain === 0 ? "지금 소진" : "약 " + remain + "일 후")
-          ));
+              : (remain === 0 ? "지금 소진" : "약 " + remain + "일 후");
+          }
+          outCell.appendChild(el("span", outClass, outText));
           row.appendChild(outCell);
 
           var matchedReceipts = getReceiptsForItem(item, state.receipts);
