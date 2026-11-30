@@ -404,8 +404,17 @@
       return normalizeDomainState(cleaned, refOffset, todayIso || getTodayIso());
     }
 
-    function saveAll(domainState, uiPrefs, todayIso) {
+    function isCloudSynced() {
+      var parsed = readRaw();
+      return Boolean(parsed && parsed.cloudSynced === true);
+    }
+
+    function saveAll(domainState, uiPrefs, todayIso, cloudSyncedFlag) {
       if (!storage) return false;
+      var prev = readRaw();
+      var nextCloudSynced = (typeof cloudSyncedFlag === "boolean")
+        ? cloudSyncedFlag
+        : Boolean(prev && prev.cloudSynced === true);
       var prefs = uiPrefs || loadUiPrefs();
       var normalized = normalizeDomainState(domainState, prefs.dayOffset, todayIso || getTodayIso());
       try {
@@ -413,6 +422,7 @@
           subMode: VALID_SUB_MODES.indexOf(prefs.subMode) !== -1 ? prefs.subMode : "inventory",
           recipeMode: prefs.recipeMode === "chat" ? "chat" : "list",
           dayOffset: typeof prefs.dayOffset === "number" ? prefs.dayOffset : 0,
+          cloudSynced: nextCloudSynced,
           items: normalized.items,
           receipts: normalized.receipts
         }));
@@ -426,6 +436,7 @@
       name: "local",
       loadUiPrefs: loadUiPrefs,
       loadDomainState: loadDomainState,
+      isCloudSynced: isCloudSynced,
       saveAll: saveAll
     };
   }
@@ -746,9 +757,8 @@
             return writeChain.then(function () {
               var staleIds = existingRows
                 .filter(function (row) {
-                  return row.client_item_key &&
-                    keepItemKeys.indexOf(row.client_item_key) === -1 &&
-                    keepItemKeys.indexOf(row.id) === -1;
+                  var rowKey = row.client_item_key || row.id;
+                  return keepItemKeys.indexOf(rowKey) === -1 && keepItemKeys.indexOf(row.id) === -1;
                 })
                 .map(function (row) { return row.id; });
               if (staleIds.length === 0) return null;
@@ -859,9 +869,8 @@
             return receiptChain.then(function () {
               var staleRcptIds = existingRcpts
                 .filter(function (row) {
-                  return row.client_receipt_key &&
-                    keepReceiptKeys.indexOf(row.client_receipt_key) === -1 &&
-                    keepReceiptKeys.indexOf(row.id) === -1;
+                  var rowKey = row.client_receipt_key || row.id;
+                  return keepReceiptKeys.indexOf(rowKey) === -1 && keepReceiptKeys.indexOf(row.id) === -1;
                 })
                 .map(function (row) { return row.id; });
               if (staleRcptIds.length === 0) return null;
@@ -1084,12 +1093,68 @@
         });
     }
 
+    function clearAllData() {
+      var ctx = getAuthContext();
+      if (!ctx) return Promise.resolve({ ok: false, errorCode: "NO_AUTH", errorMessage: "Not authenticated" });
+
+      var deletedImages = 0;
+
+      // 1) 본인 폴더의 영수증 이미지 일괄 삭제 (Storage 버킷 미존재/권한 미적용 시 무시하고 DB 정리 계속)
+      var clearStoragePromise = Promise.resolve();
+      if (ctx.client.storage && typeof ctx.client.storage.from === "function") {
+        var bucketApi = ctx.client.storage.from(RECEIPT_BUCKET);
+        if (bucketApi && typeof bucketApi.list === "function") {
+          clearStoragePromise = bucketApi.list(ctx.userId, { limit: 200 }).then(function (listRes) {
+            if (!listRes || listRes.error || !Array.isArray(listRes.data) || listRes.data.length === 0) {
+              return null;
+            }
+            var paths = listRes.data
+              .map(function (obj) { return obj && obj.name ? (ctx.userId + "/" + obj.name) : ""; })
+              .filter(function (p) { return isOwnedReceiptImagePath(p, ctx.userId); });
+            if (paths.length === 0) return null;
+            deletedImages = paths.length;
+            return bucketApi.remove(paths).then(function () { return null; }, function () { return null; });
+          }, function () { return null; });
+        }
+      }
+
+      // 2) 본인 DB 테이블 일괄 정리 (FK 안전 순서: inventory_events -> inventory_items -> receipt_items -> receipts)
+      return clearStoragePromise.then(function () {
+        return ctx.client.from("inventory_events").delete().eq("user_id", ctx.userId).then(function () { return null; }, function () { return null; });
+      }).then(function () {
+        return ctx.client.from("inventory_items").delete().eq("user_id", ctx.userId).then(function (res) {
+          if (res && res.error) throw res.error;
+        });
+      }).then(function () {
+        return ctx.client.from("receipts").select("id").eq("user_id", ctx.userId).then(function (selRes) {
+          if (selRes && selRes.error) throw selRes.error;
+          var rcptIds = (selRes && Array.isArray(selRes.data) ? selRes.data : [])
+            .map(function (r) { return r && r.id; })
+            .filter(Boolean);
+          if (rcptIds.length === 0) return null;
+          return ctx.client.from("receipt_items").delete().in("receipt_id", rcptIds).then(function (delItemsRes) {
+            if (delItemsRes && delItemsRes.error) throw delItemsRes.error;
+          });
+        });
+      }).then(function () {
+        return ctx.client.from("receipts").delete().eq("user_id", ctx.userId).then(function (delRcptsRes) {
+          if (delRcptsRes && delRcptsRes.error) throw delRcptsRes.error;
+        });
+      }).then(function () {
+        return { ok: true, deletedImages: deletedImages };
+      }).catch(function (err) {
+        var s = extractErrorSummary(err);
+        return { ok: false, deletedImages: deletedImages, errorCode: s.code, errorMessage: s.message };
+      });
+    }
+
     return {
       name: "supabase",
       hasAuthSession: hasAuthSession,
       getAuthUserId: getAuthUserId,
       loadDomainState: loadDomainState,
       saveDomainState: saveDomainState,
+      clearAllData: clearAllData,
       uploadReceiptImage: uploadReceiptImage,
       getReceiptImageUrl: getReceiptImageUrl,
       deleteReceiptImage: deleteReceiptImage
@@ -1118,14 +1183,21 @@
 
     var mergedReceipts = deepClone(remoteState.receipts || []);
     var seenRcptIds = {};
+    var seenRcptFingerprints = {};
+    function rcptFingerprint(r) {
+      return String((r && r.storeName) || "").trim().toLowerCase() + "|" + String((r && r.purchaseDate) || "").trim();
+    }
     for (var r = 0; r < mergedReceipts.length; r++) {
       seenRcptIds[mergedReceipts[r].id] = true;
+      seenRcptFingerprints[rcptFingerprint(mergedReceipts[r])] = true;
     }
     var locReceipts = localState.receipts || [];
     for (var k = 0; k < locReceipts.length; k++) {
-      if (!seenRcptIds[locReceipts[k].id]) {
+      var fp = rcptFingerprint(locReceipts[k]);
+      if (!seenRcptIds[locReceipts[k].id] && !seenRcptFingerprints[fp]) {
         mergedReceipts.push(deepClone(locReceipts[k]));
         seenRcptIds[locReceipts[k].id] = true;
+        seenRcptFingerprints[fp] = true;
         addedFromLocal = true;
       }
     }
@@ -1250,7 +1322,7 @@
           if (wasLoggedInSupabase) {
             // 로그아웃 시 원격 계정의 로컬 캐시된 인벤토리/영수증을 비워 공용 기기 유출을 방지한다
             var emptyState = { items: [], receipts: [] };
-            local.saveAll(emptyState, local.loadUiPrefs(), todayIso);
+            local.saveAll(emptyState, local.loadUiPrefs(), todayIso, false);
             return {
               mode: mode,
               state: emptyState,
@@ -1309,6 +1381,14 @@
           }
 
           mode = "supabase";
+          // 이미 클라우드 동기화가 완료된 브라우저(cloudSynced === true)라면
+          // Supabase를 단일 진실 공급원(SSOT)으로 취급해 삭제·클린업된 예전 데이터가
+          // localStorage에서 되살아나는(좀비 부활) 문제를 원천 차단한다.
+          if (local.isCloudSynced()) {
+            local.saveAll(res.state, local.loadUiPrefs(), todayIso, true);
+            return { mode: mode, state: res.state, migratedFromLocal: false };
+          }
+
           var localState = local.loadDomainState(dayOffset, todayIso);
           var merged = mergeDomainStates(res.state, localState);
 
@@ -1321,7 +1401,7 @@
                 }
                 warnSafe(formatRemoteWarn("Supabase initial local->cloud migration failed", syncRes));
               }
-              local.saveAll(merged.state, local.loadUiPrefs(), todayIso);
+              local.saveAll(merged.state, local.loadUiPrefs(), todayIso, syncRes.ok);
               return {
                 mode: mode,
                 state: merged.state,
@@ -1333,7 +1413,7 @@
             });
           }
 
-          local.saveAll(merged.state, local.loadUiPrefs(), todayIso);
+          local.saveAll(merged.state, local.loadUiPrefs(), todayIso, true);
           return { mode: mode, state: merged.state, migratedFromLocal: false };
         });
       });
@@ -1373,6 +1453,32 @@
       return remote.deleteReceiptImage(imagePath);
     }
 
+    function clearAllData(todayIso) {
+      var refToday = todayIso || getTodayIso();
+      var emptyState = { items: [], receipts: [] };
+      var isAuthed = remote.hasAuthSession();
+      local.saveAll(emptyState, local.loadUiPrefs(), refToday, isAuthed);
+
+      if (remoteDisabledForSession || !isAuthed) {
+        return Promise.resolve({ ok: true, mode: mode, deletedImages: 0 });
+      }
+      return enqueueRemote(function () {
+        return remote.clearAllData().then(function (res) {
+          local.saveAll(emptyState, local.loadUiPrefs(), refToday, true);
+          if (!res.ok) {
+            warnSafe(formatRemoteWarn("Supabase clearAllData failed", res));
+          }
+          return {
+            ok: res.ok,
+            mode: mode,
+            deletedImages: res.deletedImages || 0,
+            errorCode: res.errorCode,
+            errorMessage: res.errorMessage
+          };
+        });
+      });
+    }
+
     return {
       getBackendMode: function () { return mode; },
       loadUiPrefs: loadUiPrefs,
@@ -1380,6 +1486,7 @@
       saveUiPrefs: saveUiPrefs,
       saveSync: saveSync,
       onSessionChange: onSessionChange,
+      clearAllData: clearAllData,
       uploadReceiptImage: uploadReceiptImage,
       getReceiptImageUrl: getReceiptImageUrl,
       deleteReceiptImage: deleteReceiptImage,

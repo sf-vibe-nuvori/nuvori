@@ -41,6 +41,7 @@ function makeMockSupabase(opts) {
   var db = {
     stores: [],
     ingredients: [],
+    inventory_events: [],
     inventory_items: [],
     receipts: [],
     receipt_items: []
@@ -216,6 +217,13 @@ function makeMockSupabase(opts) {
             stats.storageDeletes++;
             (paths || []).forEach(function (p) { delete storageObjects[p]; });
             return Promise.resolve({ data: [], error: null });
+          },
+          list: function (prefix) {
+            var pfx = String(prefix || "") + "/";
+            var items = Object.keys(storageObjects)
+              .filter(function (k) { return k.indexOf(pfx) === 0; })
+              .map(function (k) { return { name: k.slice(pfx.length) }; });
+            return Promise.resolve({ data: items, error: null });
           }
         };
       }
@@ -390,6 +398,48 @@ async function runAll() {
   var logoutRes = await storeNewDevice.onSessionChange(null, 0, "2026-11-29");
   assert(logoutRes.mode === "local" && logoutRes.loggedOut === true, "로그아웃 시 로컬 모드 복귀");
   assert(logoutRes.state.items.length === 0 && logoutRes.state.receipts.length === 0, "로그아웃 시 원격 계정 캐시 초기화");
+  console.log("  -> OK\n");
+
+  // 5) cloudSynced SSOT (좀비 부활 차단) + client_*_key=null 잔여 행 삭제 + clearAllData 완전 클린업
+  console.log("SupabaseAdapter — 좀비 부활 차단(cloudSynced) & clearAllData(DB+Storage+Local) 완전 클린업");
+  var cleanMem = makeMemoryStorage();
+  var cleanSb = makeMockSupabase({ schemaMissing: false });
+  var cleanSession = { user: { id: uid1 } };
+  var cleanStore = storeLib.createStore({
+    storage: cleanMem,
+    getSupabaseClient: function () { return cleanSb; },
+    getSession: function () { return cleanSession; }
+  });
+  await cleanStore.onSessionChange(cleanSession, 0, "2026-11-29");
+  var upClean = await cleanStore.uploadReceiptImage("rcpt_c1", VALID_JPEG_BASE64);
+  await cleanStore.saveSync({
+    items: [{ id: "c_milk", name: "유당프리 우유", price: 5.99, lastStore: "H-Mart", lastPurchaseDate: "2026-11-30", quantity: 1, cycleDays: 7, boughtDay: 0 }],
+    receipts: [{ id: "rcpt_c1", storeName: "H-Mart", purchaseDate: "2026-11-30", imagePath: upClean.imagePath, addedItemIds: ["c_milk"], prevItemMap: {}, items: [{ id: "c_milk", name: "유당프리 우유", price: 5.99, quantity: 1, cycleDays: 7 }] }]
+  }, { subMode: "inventory", recipeMode: "list", dayOffset: 0 }, "2026-11-30");
+  // 원격 DB에 client_receipt_key=null인 예전 잔여 행이 있다고 가정
+  cleanSb._db.receipts.push({ id: "legacy_null_key_uuid", user_id: uid1, client_receipt_key: null, store_name: "OldMart", purchased_at: "2026-11-01T00:00:00Z" });
+
+  // clearAllData() 실행 -> DB + Storage + localStorage 전부 완전 삭제
+  var clrRes = await cleanStore.clearAllData("2026-11-30");
+  assert(clrRes.ok === true && clrRes.deletedImages === 1, "clearAllData Storage 이미지 1장 포함 삭제 성공");
+  assert(cleanSb._db.inventory_items.length === 0 && cleanSb._db.receipts.length === 0 && cleanSb._db.receipt_items.length === 0,
+    "clearAllData 원격 DB 테이블 0건 확인");
+  assert(Object.keys(cleanSb._storage).length === 0, "clearAllData 원격 Storage 버킷 0건 확인");
+
+  // 다른 탭(cloudSynced=true)의 오래된 localStorage 캐시가 남아 있어도 새로고침 시 좀비 부활 차단!
+  cleanMem.setItem("nuvori_poc_state_v2", JSON.stringify({
+    subMode: "inventory", recipeMode: "list", dayOffset: 0, cloudSynced: true,
+    items: [{ id: "zombie_1", name: "좀비 우유", price: 4.5, cycleDays: 7, boughtDay: 0, lastPurchaseDate: "2026-11-30" }],
+    receipts: [{ id: "zombie_rcpt", storeName: "H-Mart", purchaseDate: "2026-11-30", items: [{ name: "좀비 우유", price: 4.5 }] }]
+  }));
+  var reloadAfterClean = storeLib.createStore({
+    storage: cleanMem,
+    getSupabaseClient: function () { return cleanSb; },
+    getSession: function () { return cleanSession; }
+  });
+  var ssotRes = await reloadAfterClean.onSessionChange(cleanSession, 0, "2026-11-30");
+  assert(ssotRes.state.items.length === 0 && ssotRes.state.receipts.length === 0 && cleanSb._db.receipts.length === 0,
+    "cloudSynced=true 브라우저는 삭제된 예전 데이터를 localStorage에서 부활시키지 않음");
   console.log("  -> OK\n");
 
   console.log("========================================");

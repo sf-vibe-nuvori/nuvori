@@ -1677,8 +1677,11 @@
             <!-- 📝 영수증 등록 전 확인 및 수정 (Review & Edit Staging Panel) -->
             <div id="receipt-review-container" class="hidden"></div>
 
-            <div style="border-top: 1px solid var(--border, #334155); padding-top: 14px;">
-              <div class="sub" style="font-weight: 700; margin-bottom: 8px;">🗄️ 최근 등록된 영수증 내역 (잘못 등록된 영수증은 [✏️ 수정] 또는 [🗑 삭제] 가능)</div>
+            <div style="border-top: 1px solid var(--border); padding-top: 14px;">
+              <div class="header-row" style="margin-bottom: 8px;">
+                <div class="sub" style="font-weight: 700;">🗄️ 최근 등록된 영수증 내역 (잘못 등록된 영수증은 [✏️ 수정] 또는 [🗑 삭제] 가능)</div>
+                <button id="btn-clear-all-data" type="button" class="btn-danger btn-sm hidden">🧹 전체 데이터 초기화</button>
+              </div>
               <div id="receipt-db-log" class="item-list"></div>
             </div>
           </div>
@@ -3119,6 +3122,12 @@
         var logWrap = document.getElementById("receipt-db-log");
         if (!logWrap) return;
         logWrap.replaceChildren();
+        var clearAllBtn = document.getElementById("btn-clear-all-data");
+        if (clearAllBtn) {
+          var hasAnyData = (Array.isArray(state.items) && state.items.length > 0) ||
+            (Array.isArray(state.receipts) && state.receipts.length > 0);
+          clearAllBtn.classList.toggle("hidden", !hasAnyData);
+        }
         var list = Array.isArray(state.receipts) ? state.receipts : [];
         if (list.length === 0) {
           var emptyLog = el("div", "sub", "아직 등록된 영수증이 없어요. 위 📷 박스를 눌러 영수증 사진을 올리면 품목을 자동 인식해 인벤토리에 추가해 드립니다.");
@@ -4543,6 +4552,52 @@
       });
 
       document.getElementById("btn-order-now").addEventListener("click", executeOrderNow);
+
+      // 2-step 전체 데이터 초기화 (Supabase DB + Storage 이미지 + localStorage 완전 클린업, 네이티브 대화상자 미사용)
+      (function wireClearAllDataButton() {
+        var clearBtn = document.getElementById("btn-clear-all-data");
+        if (!clearBtn) return;
+        var armed = false;
+        var armTimer = null;
+        function disarm() {
+          armed = false;
+          if (armTimer) { clearTimeout(armTimer); armTimer = null; }
+          clearBtn.textContent = "🧹 전체 데이터 초기화";
+          clearBtn.disabled = false;
+        }
+        clearBtn.addEventListener("click", function() {
+          if (!armed) {
+            armed = true;
+            clearBtn.textContent = "⚠️ 다시 눌러 전체 삭제";
+            armTimer = setTimeout(disarm, 4000);
+            return;
+          }
+          if (armTimer) { clearTimeout(armTimer); armTimer = null; }
+          armed = false;
+          clearBtn.disabled = true;
+          clearBtn.textContent = "⏳ 초기화 중...";
+
+          state.items = [];
+          state.receipts = [];
+          state.pendingReceipt = null;
+          state.dayOffset = 0;
+          lastUploadedBase64 = "";
+          clearSignedUrlCache();
+          hideReceiptHoverCard();
+          closeReceiptImageViewer();
+
+          inventoryStore.clearAllData(getTodayIso()).then(function(res) {
+            disarm();
+            renderAll();
+            if (res && res.ok) {
+              var imgSuffix = res.deletedImages > 0 ? (" (영수증 이미지 " + res.deletedImages + "장 포함)") : "";
+              showToast("🧹 인벤토리·영수증 데이터가 클라우드와 기기에서 완전히 초기화되었습니다!" + imgSuffix, 5000);
+            } else {
+              showToast("⚠️ 로컬은 비워졌으나 클라우드 초기화 중 오류가 발생했습니다. 다시 시도해 주세요.", 5000);
+            }
+          });
+        });
+      })();
 
       document.getElementById("btn-copy-list").addEventListener("click", function() {
         var lines = ["[Nuvori 구매 리스트]"];
