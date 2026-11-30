@@ -69,9 +69,26 @@
       ? m.normalizePackageSize(rawItem && rawItem.quantity, rawItem && rawItem.sizeValue, rawItem && rawItem.sizeUnit)
       : { quantity: Math.max(1, Number(rawItem && rawItem.quantity) || 1), sizeValue: null, sizeUnit: null };
 
-    var inferredCycle = (m && typeof m.inferCycleDaysByName === "function")
-      ? m.inferCycleDaysByName(name)
-      : 10;
+    var rawCategory = (rawItem && typeof rawItem.categoryCode === "string" && rawItem.categoryCode.trim())
+      ? rawItem.categoryCode.trim().toLowerCase()
+      : null;
+
+    var prior = (m && typeof m.resolveFoodPrior === "function")
+      ? m.resolveFoodPrior({
+          name: name,
+          categoryCode: rawCategory,
+          rawCycleDays: (isFinite(cycleNum) && cycleNum >= 1) ? Math.round(cycleNum) : null
+        })
+      : null;
+
+    var inferredCycle = prior
+      ? prior.baseCycleDays
+      : ((m && typeof m.inferCycleDaysByName === "function") ? m.inferCycleDaysByName(name) : 10);
+
+    var rawStorage = rawItem && typeof rawItem.storageLocation === "string" ? rawItem.storageLocation : "";
+    var storageLoc = (rawStorage === "fridge" || rawStorage === "freezer" || rawStorage === "pantry")
+      ? rawStorage
+      : (prior ? prior.defaultStorage : "fridge");
 
     return {
       id: (rawItem && typeof rawItem.id === "string") ? rawItem.id : "",
@@ -80,6 +97,8 @@
       quantity: pkg.quantity,
       sizeValue: pkg.sizeValue,
       sizeUnit: pkg.sizeUnit,
+      categoryCode: prior ? prior.categoryCode : rawCategory,
+      storageLocation: storageLoc,
       cycleDays: (isFinite(cycleNum) && cycleNum >= 1) ? Math.round(cycleNum) : inferredCycle,
       cycleDaysManual: Boolean(rawItem && rawItem.cycleDaysManual)
     };
@@ -445,6 +464,9 @@
         found.quantity = pkg.quantity;
         found.sizeValue = pkg.sizeValue;
         found.sizeUnit = pkg.sizeUnit;
+        if (n.categoryCode && (!found.categoryCode || found.categoryCode === "other_grocery")) {
+          found.categoryCode = n.categoryCode;
+        }
         if ((!found.baselineSizeAmount || !found.baselineSizeGroup) && pkg.group && pkg.unitAmount !== null) {
           found.baselineSizeAmount = pkg.unitAmount;
           found.baselineSizeGroup = pkg.group;
@@ -463,6 +485,15 @@
         var thumbKey = (storeLib && typeof storeLib.inferThumbKey === "function")
           ? storeLib.inferThumbKey(n.name)
           : "default_item";
+        var itemPrior = (model && typeof model.resolveFoodPrior === "function")
+          ? model.resolveFoodPrior({ name: n.name, categoryCode: n.categoryCode, rawCycleDays: n.cycleDays })
+          : null;
+        var resolvedBaseAmt = (pkg.group && pkg.unitAmount !== null)
+          ? pkg.unitAmount
+          : (itemPrior ? itemPrior.baselineSizeAmount : null);
+        var resolvedBaseGrp = (pkg.group && pkg.unitAmount !== null)
+          ? pkg.group
+          : (itemPrior ? itemPrior.baselineSizeGroup : null);
         workingItems.unshift({
           id: newId,
           remoteId: null,
@@ -474,11 +505,12 @@
           quantity: pkg.quantity,
           sizeValue: pkg.sizeValue,
           sizeUnit: pkg.sizeUnit,
-          baselineSizeAmount: (pkg.group && pkg.unitAmount !== null) ? pkg.unitAmount : null,
-          baselineSizeGroup: (pkg.group && pkg.unitAmount !== null) ? pkg.group : null,
-          cycleDays: n.cycleDays || ((model && model.inferCycleDaysByName) ? model.inferCycleDaysByName(n.name) : 10),
+          baselineSizeAmount: resolvedBaseAmt,
+          baselineSizeGroup: resolvedBaseGrp,
+          categoryCode: n.categoryCode || (itemPrior ? itemPrior.categoryCode : null),
+          cycleDays: n.cycleDays || (itemPrior ? itemPrior.baseCycleDays : ((model && model.inferCycleDaysByName) ? model.inferCycleDaysByName(n.name) : 10)),
           cycleDaysManual: Boolean(n.cycleDaysManual),
-          storageLocation: "fridge",
+          storageLocation: n.storageLocation || (itemPrior ? itemPrior.defaultStorage : "fridge"),
           boughtDay: computedBoughtDay,
           manualNeedToBuy: false,
           isManuallyAdded: false,
@@ -508,6 +540,7 @@
           quantity: it.quantity,
           sizeValue: it.sizeValue,
           sizeUnit: it.sizeUnit,
+          categoryCode: it.categoryCode || null,
           cycleDays: it.cycleDays,
           cycleDaysManual: Boolean(it.cycleDaysManual)
         };

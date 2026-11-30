@@ -25,6 +25,7 @@
   var VALID_LOCATIONS = ["fridge", "freezer", "pantry"];
   var SAFE_IMAGE_PATH_RE = /^[a-zA-Z0-9-]{8,64}\/[a-zA-Z0-9_-]{8,128}\.(jpg|jpeg|png|webp)$/;
   var SAFE_FILENAME_RE = /^[a-zA-Z0-9_-]{8,128}\.(jpg|jpeg|png|webp)$/;
+  var CATEGORY_CODE_RE = /^[a-z0-9_]{2,48}$/;
   var HTTPS_URL_RE = /^https:\/\//i;
 
   // 예전 버전이 첫 실행 때 넣던 데모 품목/영수증만 정확히 제거한다 (사용자 실데이터 보호)
@@ -46,6 +47,20 @@
       try { return require("../../model/hsmm-engine.js"); } catch (_) {}
     }
     return null;
+  }
+
+  function getFoodPriors() {
+    if (typeof window !== "undefined" && window.NuvoriFoodPriors) return window.NuvoriFoodPriors;
+    if (typeof require === "function") {
+      try { return require("../../model/food-priors.js"); } catch (_) {}
+    }
+    return null;
+  }
+
+  function sanitizeCategoryCode(raw) {
+    if (typeof raw !== "string") return null;
+    var trimmed = raw.trim().toLowerCase();
+    return CATEGORY_CODE_RE.test(trimmed) ? trimmed : null;
   }
 
   function deepClone(obj) {
@@ -276,6 +291,7 @@
     }
 
     var loc = VALID_LOCATIONS.indexOf(item.storageLocation) !== -1 ? item.storageLocation : "fridge";
+    var categoryCode = sanitizeCategoryCode(item.categoryCode);
 
     return {
       id: (typeof item.id === "string" && item.id) ? item.id : ("item_" + Date.now() + "_" + (index || 0)),
@@ -290,6 +306,7 @@
       sizeUnit: pkg.sizeUnit,
       baselineSizeAmount: validBaseAmt,
       baselineSizeGroup: validBaseAmt !== null ? validBaseGroup : null,
+      categoryCode: categoryCode,
       cycleDays: (isFinite(cycleDays) && cycleDays >= 1) ? Math.round(cycleDays) : inferCycleDays(name),
       cycleDaysManual: Boolean(item.cycleDaysManual),
       storageLocation: loc,
@@ -323,6 +340,7 @@
         quantity: pkg.quantity,
         sizeValue: pkg.sizeValue,
         sizeUnit: pkg.sizeUnit,
+        categoryCode: sanitizeCategoryCode(it.categoryCode),
         cycleDays: (isFinite(c) && c >= 1) ? Math.round(c) : inferCycleDays(it.name),
         cycleDaysManual: Boolean(it.cycleDaysManual)
       });
@@ -518,6 +536,12 @@
     return /does not exist|Could not find the|schema cache|function public\.ensure_/i.test(msg);
   }
 
+  function isCategorySchemaMissingError(err) {
+    if (!err || !isSchemaMissingError(err)) return false;
+    var msg = String(err.message || err.details || err.hint || "");
+    return /category_code|food_categories|opened_shelf_life_days|ensure_ingredient_with_category/i.test(msg);
+  }
+
   function isoDateFromTimestamp(ts, fallback) {
     if (typeof ts === "string" && ts.length >= 10 && ISO_DATE_RE.test(ts.slice(0, 10))) {
       return ts.slice(0, 10);
@@ -529,6 +553,8 @@
     var opts = options || {};
     var getClient = opts.getClient || function () { return null; };
     var getSession = opts.getSession || function () { return null; };
+    var categorySchemaSupported = true;
+    var categoryPriorsLoaded = false;
 
     function getAuthContext() {
       var client = getClient();
@@ -547,31 +573,73 @@
       return ctx ? ctx.userId : null;
     }
 
-    function loadDomainState(dayOffset, todayIso) {
-      var ctx = getAuthContext();
-      if (!ctx) return Promise.resolve({ ok: false, schemaMissing: false, state: null });
-      var refOffset = typeof dayOffset === "number" ? dayOffset : 0;
-      var refToday = todayIso || getTodayIso();
+    // 0005 공용 마스터 테이블(public.food_categories) 로드 — 미적용 시 내장 Prior KB로 무중단 폴백
+    function loadCategoryPriors(forceReload) {
+      if (categoryPriorsLoaded && !forceReload) {
+        return Promise.resolve({ ok: true, cached: true, appliedCount: 0 });
+      }
+      var client = getClient();
+      if (!client || typeof client.from !== "function") {
+        return Promise.resolve({ ok: false, schemaMissing: false, appliedCount: 0 });
+      }
+      var fp = getFoodPriors();
+      if (!fp || typeof fp.applyRemoteCategoryPriors !== "function") {
+        return Promise.resolve({ ok: false, schemaMissing: false, appliedCount: 0 });
+      }
+      return Promise.resolve().then(function () {
+        return client
+          .from("food_categories")
+          .select(
+            "code, label_ko, default_storage, base_cycle_days, opened_shelf_life_days, " +
+            "unopened_shelf_life_days, default_pack_amount, default_pack_group, " +
+            "observed_sample_count, observed_median_cycle_days, source_ref"
+          );
+      }).then(function (res) {
+        if (!res || res.error) {
+          var err = res && res.error;
+          if (err && (isCategorySchemaMissingError(err) || isSchemaMissingError(err))) {
+            categorySchemaSupported = false;
+            return { ok: false, schemaMissing: true, appliedCount: 0 };
+          }
+          return { ok: false, schemaMissing: false, appliedCount: 0 };
+        }
+        var applied = fp.applyRemoteCategoryPriors(res.data || []);
+        categoryPriorsLoaded = true;
+        return { ok: true, schemaMissing: false, appliedCount: applied.appliedCount };
+      }).catch(function (err) {
+        if (err && (isCategorySchemaMissingError(err) || isSchemaMissingError(err))) {
+          categorySchemaSupported = false;
+          return { ok: false, schemaMissing: true, appliedCount: 0 };
+        }
+        return { ok: false, schemaMissing: false, appliedCount: 0 };
+      });
+    }
+
+    function executeLoadDomainState(ctx, refOffset, refToday, includeCategoryCols) {
+      var itemCols =
+        "id, client_item_key, quantity, unit, size_value, size_unit, " +
+        "cycle_days, cycle_days_manual, baseline_size_amount, baseline_size_group, " +
+        "last_price, last_store, purchased_at, location, status, " +
+        "manual_need_to_buy, is_manually_added, checked_for_order, thumb_key, " +
+        (includeCategoryCols ? "category_code, " : "") +
+        "ingredients ( id, name, default_unit, shelf_life_days" +
+        (includeCategoryCols ? ", category_code" : "") + " )";
+
+      var receiptCols =
+        "id, client_receipt_key, store_name, purchased_at, total_amount, image_path, undo_snapshot, " +
+        "stores ( id, name ), " +
+        "receipt_items ( id, client_item_key, raw_name, quantity, unit, size_value, size_unit, total_price, cycle_days, line_index" +
+        (includeCategoryCols ? ", category_code" : "") + " )";
 
       var itemsQuery = ctx.client
         .from("inventory_items")
-        .select(
-          "id, client_item_key, quantity, unit, size_value, size_unit, " +
-          "cycle_days, cycle_days_manual, baseline_size_amount, baseline_size_group, " +
-          "last_price, last_store, purchased_at, location, status, " +
-          "manual_need_to_buy, is_manually_added, checked_for_order, thumb_key, " +
-          "ingredients ( id, name, default_unit, shelf_life_days )"
-        )
+        .select(itemCols)
         .eq("user_id", ctx.userId)
         .order("purchased_at", { ascending: false });
 
       var receiptsQuery = ctx.client
         .from("receipts")
-        .select(
-          "id, client_receipt_key, store_name, purchased_at, total_amount, image_path, undo_snapshot, " +
-          "stores ( id, name ), " +
-          "receipt_items ( id, client_item_key, raw_name, quantity, unit, size_value, size_unit, total_price, cycle_days, line_index )"
-        )
+        .select(receiptCols)
         .eq("user_id", ctx.userId)
         .order("purchased_at", { ascending: false });
 
@@ -579,6 +647,10 @@
         var itemsRes = results[0];
         var rcptsRes = results[1];
         if (itemsRes.error) {
+          if (includeCategoryCols && isCategorySchemaMissingError(itemsRes.error)) {
+            categorySchemaSupported = false;
+            return executeLoadDomainState(ctx, refOffset, refToday, false);
+          }
           var s1 = extractErrorSummary(itemsRes.error);
           return {
             ok: false,
@@ -590,6 +662,10 @@
           };
         }
         if (rcptsRes.error) {
+          if (includeCategoryCols && isCategorySchemaMissingError(rcptsRes.error)) {
+            categorySchemaSupported = false;
+            return executeLoadDomainState(ctx, refOffset, refToday, false);
+          }
           var s2 = extractErrorSummary(rcptsRes.error);
           return {
             ok: false,
@@ -617,6 +693,7 @@
             sizeUnit: row.size_unit || null,
             baselineSizeAmount: row.baseline_size_amount !== null && row.baseline_size_amount !== undefined ? Number(row.baseline_size_amount) : null,
             baselineSizeGroup: row.baseline_size_group || null,
+            categoryCode: sanitizeCategoryCode(row.category_code || ing.category_code),
             cycleDays: Number(row.cycle_days) || Number(ing.shelf_life_days) || inferCycleDays(ing.name),
             cycleDaysManual: Boolean(row.cycle_days_manual),
             storageLocation: row.location || "fridge",
@@ -649,6 +726,7 @@
                 quantity: Number(line.quantity) || 1,
                 sizeValue: line.size_value !== null && line.size_value !== undefined ? Number(line.size_value) : null,
                 sizeUnit: line.size_unit || null,
+                categoryCode: sanitizeCategoryCode(line.category_code),
                 cycleDays: Number(line.cycle_days) || inferCycleDays(line.raw_name)
               };
             })
@@ -660,6 +738,17 @@
           schemaMissing: false,
           state: { items: mappedItems, receipts: mappedReceipts }
         };
+      });
+    }
+
+    function loadDomainState(dayOffset, todayIso) {
+      var ctx = getAuthContext();
+      if (!ctx) return Promise.resolve({ ok: false, schemaMissing: false, state: null });
+      var refOffset = typeof dayOffset === "number" ? dayOffset : 0;
+      var refToday = todayIso || getTodayIso();
+
+      return loadCategoryPriors(false).then(function () {
+        return executeLoadDomainState(ctx, refOffset, refToday, categorySchemaSupported);
       }).catch(function (err) {
         var s = extractErrorSummary(err);
         return {
@@ -691,18 +780,38 @@
       return cache[key];
     }
 
-    function ensureIngredientId(ctx, name, unit, shelfLifeDays, cache) {
+    function ensureIngredientId(ctx, name, unit, shelfLifeDays, categoryCode, cache) {
       var trimmed = String(name || "").trim().slice(0, 120);
       if (!trimmed) return Promise.resolve(null);
       var key = trimmed.toLowerCase();
       if (cache[key]) return cache[key];
-      cache[key] = ctx.client.rpc("ensure_ingredient", {
-        p_name: trimmed,
-        p_default_unit: String(unit || "ea").slice(0, 24),
-        p_shelf_life_days: (isFinite(Number(shelfLifeDays)) && Number(shelfLifeDays) >= 1)
-          ? Math.min(3650, Math.round(Number(shelfLifeDays)))
-          : null
-      }).then(function (res) {
+
+      var safeUnit = String(unit || "ea").slice(0, 24);
+      var safeShelfDays = (isFinite(Number(shelfLifeDays)) && Number(shelfLifeDays) >= 1)
+        ? Math.min(3650, Math.round(Number(shelfLifeDays)))
+        : null;
+      var safeCat = sanitizeCategoryCode(categoryCode);
+      var openedDays = null;
+      var fp = getFoodPriors();
+      if (fp && typeof fp.resolveFoodPrior === "function") {
+        var resolvedPrior = fp.resolveFoodPrior({ name: trimmed, categoryCode: safeCat });
+        if (!safeCat && resolvedPrior && resolvedPrior.categoryCode && resolvedPrior.categoryCode !== "other_grocery") {
+          safeCat = resolvedPrior.categoryCode;
+        }
+        if (resolvedPrior && resolvedPrior.openedShelfLifeDays) {
+          openedDays = resolvedPrior.openedShelfLifeDays;
+        }
+      }
+
+      function callLegacyRpc() {
+        return ctx.client.rpc("ensure_ingredient", {
+          p_name: trimmed,
+          p_default_unit: safeUnit,
+          p_shelf_life_days: safeShelfDays
+        });
+      }
+
+      function handleRpcResult(res) {
         if (res.error) {
           delete cache[key];
           throw res.error;
@@ -712,7 +821,25 @@
           throw new Error("ensure_ingredient returned empty id");
         }
         return res.data;
-      }, function (err) {
+      }
+
+      var rpcPromise = categorySchemaSupported
+        ? ctx.client.rpc("ensure_ingredient_with_category", {
+            p_name: trimmed,
+            p_default_unit: safeUnit,
+            p_shelf_life_days: safeShelfDays,
+            p_category_code: safeCat,
+            p_opened_shelf_life_days: openedDays
+          }).then(function (res) {
+            if (res && res.error && (isCategorySchemaMissingError(res.error) || isSchemaMissingError(res.error))) {
+              categorySchemaSupported = false;
+              return callLegacyRpc().then(handleRpcResult);
+            }
+            return handleRpcResult(res);
+          })
+        : callLegacyRpc().then(handleRpcResult);
+
+      cache[key] = rpcPromise.then(null, function (err) {
         delete cache[key];
         throw err;
       });
@@ -727,39 +854,45 @@
       if (!ctx) return Promise.resolve({ ok: false, schemaMissing: false, errorCode: "NO_AUTH", errorMessage: "Not authenticated" });
 
       var normalized = normalizeDomainState(domainState, dayOffset, todayIso || getTodayIso());
-      var storeCache = {};
-      var ingCache = {};
 
-      // 1) Sync inventory_items (SELECT existing -> UPDATE matched / INSERT new / DELETE removed)
-      var itemPromises = normalized.items.map(function (it) {
-        return ensureIngredientId(ctx, it.name, it.sizeUnit || "ea", it.cycleDays, ingCache).then(function (ingredientId) {
-          var safeQty = clampNumeric(it.quantity, 999999, 3);
-          var safePrice = clampNumeric(it.price, 99999999, 2);
-          return {
-            user_id: ctx.userId,
-            client_item_key: it.id,
-            ingredient_id: ingredientId,
-            quantity: (safeQty !== null && safeQty > 0) ? safeQty : 1,
-            unit: it.sizeUnit || "ea",
-            size_value: clampNumeric(it.sizeValue, 9999999, 3),
-            size_unit: it.sizeUnit,
-            cycle_days: Math.max(1, Math.min(3650, Math.round(Number(it.cycleDays) || 10))),
-            cycle_days_manual: Boolean(it.cycleDaysManual),
-            baseline_size_amount: clampNumeric(it.baselineSizeAmount, 999999999, 3),
-            baseline_size_group: it.baselineSizeGroup,
-            last_price: safePrice !== null ? safePrice : 0,
-            last_store: it.lastStore ? String(it.lastStore).slice(0, 120) : null,
-            purchased_at: it.lastPurchaseDate + "T00:00:00Z",
-            location: it.storageLocation || "fridge",
-            manual_need_to_buy: Boolean(it.manualNeedToBuy),
-            is_manually_added: Boolean(it.isManuallyAdded),
-            checked_for_order: it.checkedForOrder !== false,
-            thumb_key: it.thumbKey || null
-          };
+      function runSave(includeCategoryCols) {
+        var storeCache = {};
+        var ingCache = {};
+
+        // 1) Sync inventory_items (SELECT existing -> UPDATE matched / INSERT new / DELETE removed)
+        var itemPromises = normalized.items.map(function (it) {
+          return ensureIngredientId(ctx, it.name, it.sizeUnit || "ea", it.cycleDays, it.categoryCode, ingCache).then(function (ingredientId) {
+            var safeQty = clampNumeric(it.quantity, 999999, 3);
+            var safePrice = clampNumeric(it.price, 99999999, 2);
+            var rowPayload = {
+              user_id: ctx.userId,
+              client_item_key: it.id,
+              ingredient_id: ingredientId,
+              quantity: (safeQty !== null && safeQty > 0) ? safeQty : 1,
+              unit: it.sizeUnit || "ea",
+              size_value: clampNumeric(it.sizeValue, 9999999, 3),
+              size_unit: it.sizeUnit,
+              cycle_days: Math.max(1, Math.min(3650, Math.round(Number(it.cycleDays) || 10))),
+              cycle_days_manual: Boolean(it.cycleDaysManual),
+              baseline_size_amount: clampNumeric(it.baselineSizeAmount, 999999999, 3),
+              baseline_size_group: it.baselineSizeGroup,
+              last_price: safePrice !== null ? safePrice : 0,
+              last_store: it.lastStore ? String(it.lastStore).slice(0, 120) : null,
+              purchased_at: it.lastPurchaseDate + "T00:00:00Z",
+              location: it.storageLocation || "fridge",
+              manual_need_to_buy: Boolean(it.manualNeedToBuy),
+              is_manually_added: Boolean(it.isManuallyAdded),
+              checked_for_order: it.checkedForOrder !== false,
+              thumb_key: it.thumbKey || null
+            };
+            if (includeCategoryCols && categorySchemaSupported) {
+              rowPayload.category_code = sanitizeCategoryCode(it.categoryCode);
+            }
+            return rowPayload;
+          });
         });
-      });
 
-      return Promise.all(itemPromises).then(function (itemRows) {
+        return Promise.all(itemPromises).then(function (itemRows) {
         var keepItemKeys = itemRows.map(function (r) { return r.client_item_key; });
         return ctx.client
           .from("inventory_items")
@@ -893,13 +1026,13 @@
                   return ctx.client.from("receipt_items").delete().eq("receipt_id", receiptUuid).then(function (delLineRes) {
                     if (delLineRes && delLineRes.error) throw delLineRes.error;
                     return Promise.all(rcpt.items.map(function (line, lineIdx) {
-                      return ensureIngredientId(ctx, line.name, line.sizeUnit || "ea", line.cycleDays, ingCache).then(function (ingId) {
+                      return ensureIngredientId(ctx, line.name, line.sizeUnit || "ea", line.cycleDays, line.categoryCode, ingCache).then(function (ingId) {
                         var qty = clampNumeric(line.quantity, 999999, 3);
                         qty = (qty !== null && qty > 0) ? qty : 1;
                         var totalP = clampNumeric(line.price, 99999999, 2);
                         totalP = totalP !== null ? totalP : 0;
                         var unitP = clampNumeric(totalP / qty, 99999999, 2);
-                        return {
+                        var linePayload = {
                           receipt_id: receiptUuid,
                           ingredient_id: ingId,
                           client_item_key: line.id || null,
@@ -913,6 +1046,10 @@
                           cycle_days: (line.cycleDays && line.cycleDays >= 1) ? Math.min(3650, Math.round(line.cycleDays)) : null,
                           line_index: lineIdx
                         };
+                        if (includeCategoryCols && categorySchemaSupported) {
+                          linePayload.category_code = sanitizeCategoryCode(line.categoryCode);
+                        }
+                        return linePayload;
                       });
                     }));
                   }).then(function (lineRows) {
@@ -946,6 +1083,10 @@
       }).then(function () {
         return { ok: true, schemaMissing: false };
       }).catch(function (err) {
+        if (includeCategoryCols && isCategorySchemaMissingError(err)) {
+          categorySchemaSupported = false;
+          return runSave(false);
+        }
         var s = extractErrorSummary(err);
         return {
           ok: false,
@@ -955,6 +1096,9 @@
           errorMessage: s.message
         };
       });
+      }
+
+      return runSave(categorySchemaSupported);
     }
 
     // ── 영수증 이미지 비공개 Storage (receipts 버킷, <user_id>/<random>.jpg) ──
@@ -1211,6 +1355,7 @@
       name: "supabase",
       hasAuthSession: hasAuthSession,
       getAuthUserId: getAuthUserId,
+      loadCategoryPriors: loadCategoryPriors,
       loadDomainState: loadDomainState,
       saveDomainState: saveDomainState,
       clearAllData: clearAllData,
@@ -1543,6 +1688,7 @@
 
     return {
       getBackendMode: function () { return mode; },
+      loadCategoryPriors: function (forceReload) { return remote.loadCategoryPriors(forceReload); },
       loadUiPrefs: loadUiPrefs,
       loadLocalDomainState: loadLocalDomainState,
       saveUiPrefs: saveUiPrefs,

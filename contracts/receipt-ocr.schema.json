@@ -36,7 +36,18 @@
             "default": null,
             "description": "1개당 용량/중량 표준 단위. 영수증에 표기가 없으면 null"
           },
-          "cycleDays": { "type": "integer", "minimum": 1, "description": "일반 가정 소비주기 일수" }
+          "cycleDays": { "type": "integer", "minimum": 1, "description": "일반 가정 소비주기 일수 (food-priors.js Prior KB 기반 결정론적 산출)" },
+          "categoryCode": {
+            "type": ["string", "null"],
+            "default": null,
+            "description": "표준 식료품 카테고리 코드 (public.food_categories.code / model/food-priors.js 47종 중 하나)"
+          },
+          "storageLocation": {
+            "type": "string",
+            "enum": ["fridge", "freezer", "pantry"],
+            "default": "fridge",
+            "description": "카테고리 기준 권장 보관 위치"
+          }
         }
       }
     }

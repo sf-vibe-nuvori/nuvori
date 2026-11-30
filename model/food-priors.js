@@ -1,0 +1,1083 @@
+/*
+ * Nuvori Food Category Prior Knowledge Base (46 Categories)
+ * ----------------------------------------------------------------------------
+ * 외부 공신력 자료(USDA FoodKeeper API 기준 + 한국 식약처 식품안전나라 소비기한 참고값)와
+ * 일반 가구(2인 기준, 표준 1팩)의 섭취 속도를 결합한 결정론적 Prior KB.
+ *
+ * 핵심 설계 원칙:
+ *   1) 미개봉 유통기한(unopenedShelfLifeDays) != 소비주기(baseCycleDays).
+ *      소비주기 초기값은 항상 개봉 후 보관 상한(openedShelfLifeDays)을 넘지 않도록 캡을 씌운다.
+ *      (예: 꼬들무·단무지 미개봉 75일이지만, 개봉 후 소비주기 Prior는 12일 / 상한 21일)
+ *   2) OCR(Gemini)이 자유 숫자로 소비주기를 환각하는 대신 46개 표준 카테고리 중 하나를 분류하면,
+ *      이 KB가 결정론적으로 baseCycleDays · defaultStorage · 기준 패키지 용량을 산출한다.
+ *   3) Supabase 마스터 테이블(public.food_categories)이 로드되면 applyRemoteCategoryPriors()로
+ *      DB 마스터 값 및 익명 집계 보정치(observed_median_cycle_days, n >= 5)를 동적 반영한다.
+ *
+ * DOM / localStorage / 외부 라이브러리 의존 없음 (Browser IIFE + Node CJS/ESM 공용).
+ */
+(function () {
+  "use strict";
+
+  var VALID_STORAGES = ["fridge", "freezer", "pantry"];
+  var VALID_PACK_GROUPS = ["weight_g", "volume_ml", "count"];
+  var CATEGORY_CODE_RE = /^[a-z0-9_]{2,48}$/;
+
+  // 46개 표준 식료품 카테고리 시드 (db/migrations/0005_food_category_priors.sql 과 1:1 일치)
+  var BUILTIN_CATEGORIES = [
+    // ── 1. 신선 채소 · 과일 (Produce) ─────────────────────────────────────
+    {
+      code: "leafy_greens",
+      labelKo: "잎채소 · 샐러드",
+      defaultStorage: "fridge",
+      baseCycleDays: 5,
+      openedShelfLifeDays: 6,
+      unopenedShelfLifeDays: 7,
+      defaultPackAmount: 200,
+      defaultPackGroup: "weight_g",
+      sourceRef: "USDA FoodKeeper (Leafy greens 3-7d refrigerated)",
+      keywords: [
+        "시금치", "베이비 시금치", "상추", "깻잎", "쌈채소", "샐러드", "양상추", "로메인",
+        "루꼴라", "케일", "청경채", "배추", "알배추", "봄동", "미나리", "부추", "쑥갓", "근대",
+        "spinach", "lettuce", "salad", "arugula", "kale", "romaine", "bok choy", "spring mix"
+      ],
+      excludeKeywords: ["김치", "냉동", "분말", "가루", "드레싱"]
+    },
+    {
+      code: "fresh_herbs",
+      labelKo: "신선 허브 · 향신채",
+      defaultStorage: "fridge",
+      baseCycleDays: 7,
+      openedShelfLifeDays: 10,
+      unopenedShelfLifeDays: 14,
+      defaultPackAmount: 50,
+      defaultPackGroup: "weight_g",
+      sourceRef: "USDA FoodKeeper (Fresh herbs 7-10d refrigerated)",
+      keywords: [
+        "고수", "실란트로", "바질", "파슬리", "로즈마리", "민트", "타임", "딜", "대파", "쪽파", "실파",
+        "cilantro", "basil", "parsley", "rosemary", "mint", "thyme", "green onion", "scallion", "chive"
+      ],
+      excludeKeywords: ["건조", "분말", "가루", "페스토", "소스", "차", "티백"]
+    },
+    {
+      code: "sprouts_bean",
+      labelKo: "콩나물 · 숙주",
+      defaultStorage: "fridge",
+      baseCycleDays: 4,
+      openedShelfLifeDays: 5,
+      unopenedShelfLifeDays: 6,
+      defaultPackAmount: 300,
+      defaultPackGroup: "weight_g",
+      sourceRef: "USDA FoodKeeper (Bean sprouts 2-5d) & 식약처 냉장 기준",
+      keywords: ["콩나물", "숙주", "숙주나물", "새싹채소", "bean sprout", "sprouts"],
+      excludeKeywords: ["무침", "국밥"]
+    },
+    {
+      code: "mushrooms",
+      labelKo: "버섯류",
+      defaultStorage: "fridge",
+      baseCycleDays: 6,
+      openedShelfLifeDays: 7,
+      unopenedShelfLifeDays: 10,
+      defaultPackAmount: 200,
+      defaultPackGroup: "weight_g",
+      sourceRef: "USDA FoodKeeper (Fresh mushrooms 4-7d refrigerated)",
+      keywords: [
+        "버섯", "팽이버섯", "새송이", "느타리", "표고버섯", "양송이", "만가닥", "목이버섯",
+        "mushroom", "enoki", "shiitake", "portobello", "cremini"
+      ],
+      excludeKeywords: ["건표고", "말린", "건조", "통조림", "스프"]
+    },
+    {
+      code: "soft_berries",
+      labelKo: "베리류 · 무른 과일",
+      defaultStorage: "fridge",
+      baseCycleDays: 4,
+      openedShelfLifeDays: 5,
+      unopenedShelfLifeDays: 7,
+      defaultPackAmount: 300,
+      defaultPackGroup: "weight_g",
+      sourceRef: "USDA FoodKeeper (Strawberries/Berries 3-7d refrigerated)",
+      keywords: [
+        "딸기", "블루베리", "라즈베리", "블랙베리", "체리", "포도", "샤인머스캣", "무화과",
+        "strawberry", "strawberries", "blueberry", "blueberries", "raspberry", "blackberry", "berries", "cherry", "grapes"
+      ],
+      excludeKeywords: ["냉동", "잼", "주스", "요거트", "우유", "건포도", "시럽", "맛"]
+    },
+    {
+      code: "stone_tropical_fruit",
+      labelKo: "바나나 · 아보카도 · 열대/핵과",
+      defaultStorage: "pantry",
+      baseCycleDays: 5,
+      openedShelfLifeDays: 7,
+      unopenedShelfLifeDays: 7,
+      defaultPackAmount: 500,
+      defaultPackGroup: "weight_g",
+      sourceRef: "USDA FoodKeeper (Bananas/Avocados/Peaches 3-7d)",
+      keywords: [
+        "아보카도", "바나나", "복숭아", "자두", "망고", "파인애플", "키위", "멜론", "수박", "참외", "감", "홍시",
+        "avocado", "banana", "peach", "plum", "mango", "pineapple", "kiwi", "melon", "watermelon", "papaya"
+      ],
+      excludeKeywords: ["냉동", "주스", "칩", "말린", "건조", "통조림", "우유", "오일", "기름"]
+    },
+    {
+      code: "hard_fruit",
+      labelKo: "사과 · 배 · 감귤류",
+      defaultStorage: "fridge",
+      baseCycleDays: 12,
+      openedShelfLifeDays: 21,
+      unopenedShelfLifeDays: 30,
+      defaultPackAmount: 1000,
+      defaultPackGroup: "weight_g",
+      sourceRef: "USDA FoodKeeper (Apples/Citrus 2-4w refrigerated)",
+      keywords: [
+        "사과", "배", "오렌지", "귤", "감귤", "한라봉", "천혜향", "레몬", "라임", "자몽", "석류",
+        "apple", "pear", "orange", "mandarin", "tangerine", "lemon", "lime", "grapefruit", "citrus"
+      ],
+      excludeKeywords: ["주스", "식초", "잼", "청", "차", "탄산", "맛", "배추", "배달"]
+    },
+    {
+      code: "fruiting_veg",
+      labelKo: "토마토 · 오이 · 호박 · 고추",
+      defaultStorage: "fridge",
+      baseCycleDays: 7,
+      openedShelfLifeDays: 10,
+      unopenedShelfLifeDays: 14,
+      defaultPackAmount: 400,
+      defaultPackGroup: "weight_g",
+      sourceRef: "USDA FoodKeeper (Tomatoes/Cucumbers/Peppers 5-10d)",
+      keywords: [
+        "토마토", "방울토마토", "오이", "애호박", "단호박", "주키니", "가지", "파프리카", "피망",
+        "청양고추", "풋고추", "오이고추", "고추", "옥수수", "콩깍지", "완두콩",
+        "tomato", "cucumber", "zucchini", "eggplant", "bell pepper", "jalapeno", "chili pepper", "squash", "corn"
+      ],
+      excludeKeywords: ["소스", "케첩", "페이스트", "통조림", "고추장", "고춧가루", "피클", "오이지", "장아찌", "냉동"]
+    },
+    {
+      code: "cruciferous_stalk_veg",
+      labelKo: "브로콜리 · 양배추 · 셀러리",
+      defaultStorage: "fridge",
+      baseCycleDays: 8,
+      openedShelfLifeDays: 12,
+      unopenedShelfLifeDays: 14,
+      defaultPackAmount: 400,
+      defaultPackGroup: "weight_g",
+      sourceRef: "USDA FoodKeeper (Broccoli/Cabbage/Celery 7-14d refrigerated)",
+      keywords: [
+        "브로콜리", "콜리플라워", "양배추", "적양배추", "셀러리", "아스파라거스", "청경채", "연근", "우엉",
+        "broccoli", "cauliflower", "cabbage", "celery", "asparagus", "brussels sprout"
+      ],
+      excludeKeywords: ["김치", "냉동", "피클", "조림"]
+    },
+    {
+      code: "root_allium_veg",
+      labelKo: "양파 · 감자 · 당근 · 무 · 마늘",
+      defaultStorage: "pantry",
+      baseCycleDays: 14,
+      openedShelfLifeDays: 21,
+      unopenedShelfLifeDays: 30,
+      defaultPackAmount: 1000,
+      defaultPackGroup: "weight_g",
+      sourceRef: "USDA FoodKeeper (Onions/Potatoes/Carrots/Garlic 2-4w)",
+      keywords: [
+        "양파", "적양파", "감자", "고구마", "당근", "다진마늘", "통마늘", "깐마늘", "마늘", "생강", "통무", "조선무", "알타리", "비트",
+        "onion", "potato", "sweet potato", "carrot", "garlic", "ginger", "radish", "daikon", "beet"
+      ],
+      excludeKeywords: ["꼬들무", "단무지", "쌈무", "무말랭이", "무절임", "깍두기", "총각김치", "칩", "과자", "가루", "분말", "냉동", "무항생제", "무가당", "무염"]
+    },
+
+    // ── 2. 정육 · 해산물 · 두부 · 유제품 · 계란 ───────────────────────────
+    {
+      code: "fresh_fish_seafood",
+      labelKo: "생선 · 신선 해산물",
+      defaultStorage: "fridge",
+      baseCycleDays: 4,
+      openedShelfLifeDays: 4,
+      unopenedShelfLifeDays: 5,
+      defaultPackAmount: 350,
+      defaultPackGroup: "weight_g",
+      sourceRef: "USDA FoodKeeper (Fresh fish & shellfish 1-3d refrigerated)",
+      keywords: [
+        "연어", "고등어", "갈치", "삼치", "광어", "우럭", "생선", "횟감", "새우", "오징어", "낙지", "쭈꾸미",
+        "문어", "조개", "바지락", "홍합", "굴", "전복", "꽃게", "대게",
+        "salmon", "mackerel", "cod", "tilapia", "tuna steak", "fish fillet", "shrimp", "squid", "clam", "mussel", "oyster", "seafood"
+      ],
+      excludeKeywords: ["냉동", "통조림", "참치캔", "캔", "어묵", "오뎅", "맛살", "굴소스", "액젓", "젓갈", "멸치", "오징어채", "진미채", "포"]
+    },
+    {
+      code: "fresh_poultry_meat",
+      labelKo: "정육 · 닭고기 · 돼지 · 소고기",
+      defaultStorage: "fridge",
+      baseCycleDays: 6,
+      openedShelfLifeDays: 6,
+      unopenedShelfLifeDays: 7,
+      defaultPackAmount: 500,
+      defaultPackGroup: "weight_g",
+      sourceRef: "USDA FoodKeeper (Fresh poultry 1-2d, beef/pork 3-5d refrigerated)",
+      keywords: [
+        "삼겹살", "목살", "항정살", "앞다리살", "돼지고기", "돈육", "대패삼겹", "소고기", "한우", "불고기",
+        "등심", "안심", "차돌박이", "양지", "갈비", "다짐육", "닭가슴살", "닭다리", "닭안심", "닭고기", "생닭", "오리고기", "고기",
+        "pork", "beef", "chicken", "turkey", "steak", "ground beef", "ground pork", "ribeye", "brisket", "meat"
+      ],
+      excludeKeywords: ["냉동", "육수", "라면", "만두", "통조림", "스팸", "소시지", "햄", "베이컨", "육포", "소스", "양념", "고기만두"]
+    },
+    {
+      code: "deli_ham_sausage",
+      labelKo: "햄 · 소시지 · 베이컨",
+      defaultStorage: "fridge",
+      baseCycleDays: 10,
+      openedShelfLifeDays: 10,
+      unopenedShelfLifeDays: 21,
+      defaultPackAmount: 300,
+      defaultPackGroup: "weight_g",
+      sourceRef: "USDA FoodKeeper (Opened bacon/sausage/deli meat 5-7d; 식약처 냉장가공육)",
+      keywords: [
+        "베이컨", "소시지", "비엔나", "프랑크", "후랑크", "슬라이스햄", "김밥햄", "샌드위치햄", "로인햄", "살라미", "페퍼로니", "프로슈토", "훈제오리",
+        "bacon", "sausage", "hot dog", "deli ham", "turkey breast", "salami", "pepperoni", "prosciutto", "bologna"
+      ],
+      excludeKeywords: ["스팸", "리챔", "런천미트", "통조림", "캔"]
+    },
+    {
+      code: "tofu_soy_curd",
+      labelKo: "두부 · 순두부 · 묵",
+      defaultStorage: "fridge",
+      baseCycleDays: 7,
+      openedShelfLifeDays: 7,
+      unopenedShelfLifeDays: 23,
+      defaultPackAmount: 350,
+      defaultPackGroup: "weight_g",
+      sourceRef: "USDA FoodKeeper (Opened tofu 3-5d) & 식약처 소비기한 참고값(두부 23일)",
+      keywords: ["두부", "순두부", "연두부", "부침두부", "찌개두부", "도토리묵", "청포묵", "곤약", "tofu", "silken tofu"],
+      excludeKeywords: ["양념", "소스", "유부", "과자", "두부과자", "건두부", "포두부"]
+    },
+    {
+      code: "milk_fresh_dairy",
+      labelKo: "우유 · 두유 · 식물성 밀크",
+      defaultStorage: "fridge",
+      baseCycleDays: 8,
+      openedShelfLifeDays: 10,
+      unopenedShelfLifeDays: 14,
+      defaultPackAmount: 1000,
+      defaultPackGroup: "volume_ml",
+      sourceRef: "USDA FoodKeeper (Fresh milk ~7d past purchase) & 가구 표준 소비주기",
+      keywords: [
+        "우유", "저지방우유", "무지방우유", "락토프리", "유당프리", "두유", "오트밀크", "아몬드밀크", "아몬드브리즈", "생크림", "휘핑크림",
+        "whole milk", "skim milk", "oat milk", "almond milk", "soy milk", "half and half", "heavy cream", "milk"
+      ],
+      excludeKeywords: ["연유", "분유", "코코넛밀크", "밀크티", "초콜릿", "과자", "빵", "아이스크림", "요거트"]
+    },
+    {
+      code: "yogurt_kefir",
+      labelKo: "요거트 · 발효유",
+      defaultStorage: "fridge",
+      baseCycleDays: 8,
+      openedShelfLifeDays: 10,
+      unopenedShelfLifeDays: 21,
+      defaultPackAmount: 450,
+      defaultPackGroup: "weight_g",
+      sourceRef: "USDA FoodKeeper (Yogurt 1-2w refrigerated)",
+      keywords: ["요거트", "그릭요거트", "요구르트", "야쿠르트", "비요뜨", "케피어", "액티비아", "불가리스", "yogurt", "greek yogurt", "kefir"],
+      excludeKeywords: ["아이스크림", "파우더", "캔디"]
+    },
+    {
+      code: "eggs",
+      labelKo: "계란 · 메추리알",
+      defaultStorage: "fridge",
+      baseCycleDays: 12,
+      openedShelfLifeDays: 28,
+      unopenedShelfLifeDays: 35,
+      defaultPackAmount: 12,
+      defaultPackGroup: "count",
+      sourceRef: "USDA FoodKeeper (Fresh shell eggs 3-5w refrigerated)",
+      keywords: ["계란", "달걀", "유정란", "무항생제란", "특란", "대란", "왕란", "구운계란", "훈제란", "메추리알", "eggs", "egg", "organic eggs"],
+      excludeKeywords: ["과자", "빵", "국수", "면", "말이", "장조림", "에그타르트"]
+    },
+    {
+      code: "cheese_butter",
+      labelKo: "치즈 · 버터 · 마가린",
+      defaultStorage: "fridge",
+      baseCycleDays: 21,
+      openedShelfLifeDays: 30,
+      unopenedShelfLifeDays: 60,
+      defaultPackAmount: 250,
+      defaultPackGroup: "weight_g",
+      sourceRef: "USDA FoodKeeper (Hard/shredded cheese & butter 3-4w+ refrigerated)",
+      keywords: [
+        "치즈", "슬라이스치즈", "모짜렐라", "체다치즈", "크림치즈", "파마산", "리코타", "부라타", "스트링치즈",
+        "버터", "무염버터", "가염버터", "마가린", "기버터",
+        "cheese", "mozzarella", "cheddar", "parmesan", "cream cheese", "butter", "margarine"
+      ],
+      excludeKeywords: ["과자", "볼", "라면", "케이크", "피자", "땅콩버터", "피넛버터", "아몬드버터", "소스"]
+    },
+
+    // ── 3. 한국 반찬 · 절임 · 김치 · 어묵 ─────────────────────────────────
+    {
+      code: "pickled_banchan",
+      labelKo: "절임반찬 (단무지·꼬들무·장아찌·피클)",
+      defaultStorage: "fridge",
+      baseCycleDays: 12,
+      openedShelfLifeDays: 21,
+      unopenedShelfLifeDays: 75,
+      defaultPackAmount: 250,
+      defaultPackGroup: "weight_g",
+      sourceRef: "USDA FoodKeeper (Opened pickles) & 식약처 절임류 기준 + 소포장 반찬 소비주기",
+      keywords: [
+        "꼬들무", "꼬들단무지", "단무지", "김밥단무지", "쌈무", "치킨무", "무절임", "오이지", "장아찌",
+        "깻잎장아찌", "마늘장아찌", "양파장아찌", "고추장아찌", "무말랭이", "락교", "초생강", "피클", "오이피클", "할라피뇨", "올리브절임",
+        "pickled radish", "danmuji", "takuan", "pickle", "pickles", "jalapeno slice", "olives", "capers"
+      ],
+      excludeKeywords: ["올리브유", "올리브오일"]
+    },
+    {
+      code: "kimchi_fermented",
+      labelKo: "김치류",
+      defaultStorage: "fridge",
+      baseCycleDays: 21,
+      openedShelfLifeDays: 60,
+      unopenedShelfLifeDays: 120,
+      defaultPackAmount: 1000,
+      defaultPackGroup: "weight_g",
+      sourceRef: "USDA FoodKeeper (Kimchi refrigerated) & 식약처 포장김치 기준 + 가구 소비주기",
+      keywords: [
+        "김치", "배추김치", "포기김치", "맛김치", "총각김치", "알타리김치", "깍두기", "열무김치",
+        "파김치", "갓김치", "백김치", "물김치", "동치미", "볶음김치", "묵은지",
+        "kimchi", "napa cabbage kimchi", "radish kimchi", "sauerkraut"
+      ],
+      excludeKeywords: ["라면", "사발면", "컵라면", "만두", "볶음밥", "찌개", "전"]
+    },
+    {
+      code: "fresh_banchan_namul",
+      labelKo: "신선 반찬 · 나물 · 젓갈 · 조림",
+      defaultStorage: "fridge",
+      baseCycleDays: 5,
+      openedShelfLifeDays: 7,
+      unopenedShelfLifeDays: 12,
+      defaultPackAmount: 200,
+      defaultPackGroup: "weight_g",
+      sourceRef: "USDA FoodKeeper (Prepared deli sides 3-5d) & 한국 반찬 냉장 소비 기준",
+      keywords: [
+        "나물", "무침", "시금치나물", "콩나물무침", "고사리", "도라지", "진미채", "오징어채", "멸치볶음",
+        "장조림", "연근조림", "콩자반", "메추리알조림", "간장게장", "양념게장", "게장", "새우장",
+        "젓갈", "명란젓", "오징어젓", "낙지젓", "창난젓", "계란말이", "잡채", "김밥", "도시락", "샐러드팩",
+        "banchan", "namul", "jeotgal", "prepared salad", "deli side"
+      ],
+      excludeKeywords: ["액젓", "까나리액젓", "멸치액젓", "참치액"]
+    },
+    {
+      code: "fish_cake_surimi",
+      labelKo: "어묵 · 맛살 · 유부",
+      defaultStorage: "fridge",
+      baseCycleDays: 10,
+      openedShelfLifeDays: 14,
+      unopenedShelfLifeDays: 42,
+      defaultPackAmount: 300,
+      defaultPackGroup: "weight_g",
+      sourceRef: "식약처 소비기한 참고값(어묵 42일) & 개봉 후 냉장 소비주기",
+      keywords: ["어묵", "오뎅", "사각어묵", "종합어묵", "맛살", "크래미", "게맛살", "유부", "유부초밥", "fish cake", "odeng", "imitation crab", "surimi"],
+      excludeKeywords: ["냉동", "탕", "스프"]
+    },
+
+    // ── 4. 베이커리 · 면 · 떡 · 냉동식품 ─────────────────────────────────
+    {
+      code: "bread_bakery",
+      labelKo: "식빵 · 베이커리 · 토르티야",
+      defaultStorage: "pantry",
+      baseCycleDays: 6,
+      openedShelfLifeDays: 7,
+      unopenedShelfLifeDays: 10,
+      defaultPackAmount: 450,
+      defaultPackGroup: "weight_g",
+      sourceRef: "USDA FoodKeeper (Commercial bread 5-7d pantry)",
+      keywords: [
+        "식빵", "모닝빵", "바게트", "베이글", "크루아상", "크로와상", "호밀빵", "통밀빵", "토르티야", "또띠아", "난", "피타", "빵", "케이크", "머핀", "도넛",
+        "bread", "bagel", "baguette", "croissant", "tortilla", "pita", "bun", "roll", "muffin", "brioche", "sourdough"
+      ],
+      excludeKeywords: ["빵가루", "냉동", "믹스", "호빵"]
+    },
+    {
+      code: "fresh_noodles_ricecake",
+      labelKo: "생면 · 우동 · 떡류",
+      defaultStorage: "fridge",
+      baseCycleDays: 10,
+      openedShelfLifeDays: 14,
+      unopenedShelfLifeDays: 35,
+      defaultPackAmount: 400,
+      defaultPackGroup: "weight_g",
+      sourceRef: "USDA FoodKeeper (Fresh pasta/noodles) & 식약처 생면·떡류 기준",
+      keywords: [
+        "떡국떡", "떡볶이떡", "가래떡", "조랭이떡", "인절미", "백설기", "떡",
+        "생면", "생우동", "우동사리", "칼국수", "생칼국수", "냉면사리", "쫄면", "수제비", "쌀국수면", "라멘생면",
+        "fresh noodle", "udon", "tteok", "rice cake", "fresh pasta", "gnocchi"
+      ],
+      excludeKeywords: ["건면", "냉동", "떡볶이소스", "과자", "쌀과자", "어묵"]
+    },
+    {
+      code: "instant_noodles_ramen",
+      labelKo: "라면 · 컵라면 · 즉석면",
+      defaultStorage: "pantry",
+      baseCycleDays: 21,
+      openedShelfLifeDays: 30,
+      unopenedShelfLifeDays: 180,
+      defaultPackAmount: 5,
+      defaultPackGroup: "count",
+      sourceRef: "식약처 소비기한 참고값(유탕면 180-291일) & 가구 1멀티팩 소비주기",
+      keywords: [
+        "라면", "신라면", "진라면", "짜파게티", "너구리", "불닭볶음면", "안성탕면", "삼양라면", "비빔면",
+        "컵라면", "사발면", "육개장사발면", "짜장면", "instant ramen", "ramen", "cup noodle", "instant noodle"
+      ],
+      excludeKeywords: ["생면"]
+    },
+    {
+      code: "dried_pasta_noodles",
+      labelKo: "파스타 · 소면 · 건면 · 당면",
+      defaultStorage: "pantry",
+      baseCycleDays: 24,
+      openedShelfLifeDays: 60,
+      unopenedShelfLifeDays: 365,
+      defaultPackAmount: 500,
+      defaultPackGroup: "weight_g",
+      sourceRef: "USDA FoodKeeper (Dry pasta 1-2y pantry) & 가구 소비주기",
+      keywords: [
+        "파스타", "스파게티", "펜네", "푸실리", "링귀니", "마카로니", "소면", "중면", "국수", "메밀면", "당면", "쌀국수", "에그누들",
+        "pasta", "spaghetti", "penne", "fusilli", "macaroni", "linguine", "vermicelli", "glass noodle", "soba", "somen"
+      ],
+      excludeKeywords: ["소스", "생면", "컵라면", "라면"]
+    },
+    {
+      code: "frozen_dumplings_meals",
+      labelKo: "냉동만두 · 냉동 간편식",
+      defaultStorage: "freezer",
+      baseCycleDays: 21,
+      openedShelfLifeDays: 45,
+      unopenedShelfLifeDays: 180,
+      defaultPackAmount: 700,
+      defaultPackGroup: "weight_g",
+      sourceRef: "USDA FoodKeeper (Frozen meals/dumplings 3-6m freezer) & 가구 소비주기",
+      keywords: [
+        "만두", "왕교자", "교자", "군만두", "물만두", "김치만두", "고기만두", "냉동피자", "냉동볶음밥",
+        "돈까스", "치킨너겟", "너겟", "핫도그", "감자튀김", "해쉬브라운", "타코야끼", "냉동치킨", "에어프라이어",
+        "dumpling", "mandu", "gyoza", "frozen pizza", "frozen meal", "chicken nugget", "french fries", "tater tots", "frozen fried rice"
+      ],
+      excludeKeywords: ["만두피"]
+    },
+    {
+      code: "frozen_meat_seafood",
+      labelKo: "냉동 정육 · 냉동 해산물",
+      defaultStorage: "freezer",
+      baseCycleDays: 25,
+      openedShelfLifeDays: 60,
+      unopenedShelfLifeDays: 180,
+      defaultPackAmount: 600,
+      defaultPackGroup: "weight_g",
+      sourceRef: "USDA FoodKeeper (Frozen meat/fish 3-6m freezer)",
+      keywords: [
+        "냉동삼겹", "냉동대패", "냉동닭", "냉동소고기", "냉동새우", "자숙새우", "칵테일새우", "냉동오징어", "냉동고등어", "냉동연어", "해물모듬",
+        "frozen shrimp", "frozen chicken", "frozen beef", "frozen salmon", "frozen fish", "seafood mix"
+      ],
+      excludeKeywords: []
+    },
+    {
+      code: "frozen_veg_fruit",
+      labelKo: "냉동 채소 · 냉동 과일",
+      defaultStorage: "freezer",
+      baseCycleDays: 25,
+      openedShelfLifeDays: 60,
+      unopenedShelfLifeDays: 240,
+      defaultPackAmount: 500,
+      defaultPackGroup: "weight_g",
+      sourceRef: "USDA FoodKeeper (Frozen vegetables & fruit 8-10m freezer)",
+      keywords: [
+        "냉동블루베리", "냉동딸기", "냉동망고", "냉동베리", "냉동브로콜리", "냉동야채", "냉동채소", "냉동시금치", "냉동옥수수", "에다마메", "완두콩냉동",
+        "frozen berries", "frozen blueberry", "frozen mango", "frozen broccoli", "frozen vegetable", "frozen spinach", "frozen corn", "edamame"
+      ],
+      excludeKeywords: []
+    },
+    {
+      code: "ice_cream_dessert",
+      labelKo: "아이스크림 · 냉동 디저트",
+      defaultStorage: "freezer",
+      baseCycleDays: 14,
+      openedShelfLifeDays: 30,
+      unopenedShelfLifeDays: 90,
+      defaultPackAmount: 500,
+      defaultPackGroup: "volume_ml",
+      sourceRef: "USDA FoodKeeper (Ice cream 2-3m freezer)",
+      keywords: ["아이스크림", "하겐다즈", "벤앤제리스", "젤라또", "샤베트", "빙수", "아이스바", "ice cream", "gelato", "sorbet", "popsicle"],
+      excludeKeywords: []
+    },
+
+    // ── 5. 통조림 · 곡물 · 건어물 · 간식 · 음료 ──────────────────────────
+    {
+      code: "canned_fish_meat",
+      labelKo: "참치캔 · 스팸 · 육류/어류 통조림",
+      defaultStorage: "pantry",
+      baseCycleDays: 28,
+      openedShelfLifeDays: 45,
+      unopenedShelfLifeDays: 730,
+      defaultPackAmount: 4,
+      defaultPackGroup: "count",
+      sourceRef: "USDA FoodKeeper (Canned fish/meat 2-5y pantry) & 가구 소비주기",
+      keywords: [
+        "참치캔", "동원참치", "사조참치", "고추참치", "라이트스탠다드", "스팸", "리챔", "런천미트", "꽁치통조림", "고등어통조림", "골뱅이",
+        "canned tuna", "spam", "canned salmon", "sardines", "canned chicken"
+      ],
+      excludeKeywords: ["회", "스테이크", "참치액"]
+    },
+    {
+      code: "canned_veg_beans",
+      labelKo: "스위트콘 · 콩 · 토마토 통조림 · 즉석밥",
+      defaultStorage: "pantry",
+      baseCycleDays: 24,
+      openedShelfLifeDays: 45,
+      unopenedShelfLifeDays: 365,
+      defaultPackAmount: 400,
+      defaultPackGroup: "weight_g",
+      sourceRef: "USDA FoodKeeper (Canned vegetables/beans/broth 1-2y pantry)",
+      keywords: [
+        "스위트콘", "옥수수캔", "토마토캔", "홀토마토", "병아리콩", "강낭콩", "검은콩캔", "베이크드빈", "코코넛밀크",
+        "햇반", "오뚜기밥", "즉석밥", "즉석카레", "3분카레", "3분짜장", "레토르트", "사골곰탕", "육수팩", "치킨스톡",
+        "canned corn", "canned tomato", "crushed tomato", "chickpeas", "black beans", "coconut milk", "chicken broth", "beef broth", "instant rice"
+      ],
+      excludeKeywords: []
+    },
+    {
+      code: "rice_grains",
+      labelKo: "쌀 · 잡곡 · 현미 · 콩류",
+      defaultStorage: "pantry",
+      baseCycleDays: 35,
+      openedShelfLifeDays: 90,
+      unopenedShelfLifeDays: 365,
+      defaultPackAmount: 4000,
+      defaultPackGroup: "weight_g",
+      sourceRef: "USDA FoodKeeper (White/brown rice 6m-2y pantry) & 가구 소비주기",
+      keywords: [
+        "백미", "경기미", "이천쌀", "고시히카리", "현미", "찹쌀", "흑미", "잡곡", "보리", "귀리쌀", "퀴노아", "렌틸콩", "쌀",
+        "white rice", "brown rice", "jasmine rice", "basmati", "sushi rice", "quinoa", "lentils", "barley", "rice"
+      ],
+      excludeKeywords: ["쌀국수", "쌀과자", "쌀식초", "떡", "햇반", "즉석밥", "볶음밥", "라이스페이퍼", "쌀뜨물"]
+    },
+    {
+      code: "flour_baking",
+      labelKo: "밀가루 · 부침/튀김가루 · 베이킹",
+      defaultStorage: "pantry",
+      baseCycleDays: 60,
+      openedShelfLifeDays: 120,
+      unopenedShelfLifeDays: 270,
+      defaultPackAmount: 1000,
+      defaultPackGroup: "weight_g",
+      sourceRef: "USDA FoodKeeper (All-purpose flour 6-8m pantry)",
+      keywords: [
+        "밀가루", "중력분", "강력분", "박력분", "부침가루", "튀김가루", "전분", "감자전분", "옥수수전분", "빵가루", "핫케이크믹스", "팬케이크믹스", "베이킹파우더", "이스트",
+        "flour", "baking powder", "baking soda", "cornstarch", "panko", "breadcrumbs", "pancake mix"
+      ],
+      excludeKeywords: []
+    },
+    {
+      code: "cereal_oats_granola",
+      labelKo: "시리얼 · 오트밀 · 그래놀라",
+      defaultStorage: "pantry",
+      baseCycleDays: 21,
+      openedShelfLifeDays: 45,
+      unopenedShelfLifeDays: 180,
+      defaultPackAmount: 500,
+      defaultPackGroup: "weight_g",
+      sourceRef: "USDA FoodKeeper (Opened cereal/oats 2-3m pantry)",
+      keywords: ["시리얼", "콘푸로스트", "그래놀라", "오트밀", "뮤즐리", "cereal", "granola", "oatmeal", "rolled oats", "muesli"],
+      excludeKeywords: ["오트밀크"]
+    },
+    {
+      code: "dried_seaweed_seafood",
+      labelKo: "김 · 미역 · 다시마 · 멸치 · 건어물",
+      defaultStorage: "pantry",
+      baseCycleDays: 30,
+      openedShelfLifeDays: 60,
+      unopenedShelfLifeDays: 270,
+      defaultPackAmount: 100,
+      defaultPackGroup: "weight_g",
+      sourceRef: "식약처 조미김·건어물 소비기한 기준 & 가구 소비주기",
+      keywords: [
+        "조미김", "도시락김", "김밥김", "재래김", "돌김", "김자반", "파래김", "건미역", "자른미역", "미역", "다시마",
+        "국물멸치", "잔멸치", "멸치", "건새우", "황태채", "북어채", "마른오징어", "가쓰오부시",
+        "seaweed", "nori", "laver", "wakame", "kelp", "kombu", "dried anchovy", "bonito"
+      ],
+      excludeKeywords: ["김치", "김밥", "멸치액젓", "멸치볶음"]
+    },
+    {
+      code: "snacks_crackers",
+      labelKo: "과자 · 스낵 · 초콜릿 · 디저트",
+      defaultStorage: "pantry",
+      baseCycleDays: 10,
+      openedShelfLifeDays: 21,
+      unopenedShelfLifeDays: 150,
+      defaultPackAmount: 150,
+      defaultPackGroup: "weight_g",
+      sourceRef: "USDA FoodKeeper (Opened chips/crackers/cookies 1-3w pantry)",
+      keywords: [
+        "과자", "감자칩", "포카칩", "새우깡", "초코파이", "쿠키", "비스킷", "크래커", "프레첼", "팝콘", "젤리", "초콜릿", "사탕", "캔디", "단백질바", "프로틴바", "에너지바",
+        "chips", "crackers", "cookies", "biscuit", "pretzel", "popcorn", "chocolate", "candy", "gummy", "protein bar", "snack"
+      ],
+      excludeKeywords: ["아이스크림", "초코우유"]
+    },
+    {
+      code: "nuts_dried_fruit",
+      labelKo: "견과류 · 건과일 · 씨앗",
+      defaultStorage: "pantry",
+      baseCycleDays: 25,
+      openedShelfLifeDays: 60,
+      unopenedShelfLifeDays: 180,
+      defaultPackAmount: 300,
+      defaultPackGroup: "weight_g",
+      sourceRef: "USDA FoodKeeper (Nuts & dried fruit 2-6m pantry/fridge)",
+      keywords: [
+        "아몬드", "호두", "캐슈넛", "피스타치오", "땅콩", "마카다미아", "하루견과", "견과류", "믹스넛", "건포도", "건크랜베리", "대추", "치아씨드", "참깨", "볶음깨", "통깨",
+        "almond", "walnut", "cashew", "pistachio", "peanut", "pecan", "mixed nuts", "raisin", "dried cranberry", "chia seed", "sesame seed"
+      ],
+      excludeKeywords: ["아몬드밀크", "아몬드브리즈", "땅콩버터", "피넛버터", "참기름"]
+    },
+    {
+      code: "coffee_tea",
+      labelKo: "커피 · 원두 · 차",
+      defaultStorage: "pantry",
+      baseCycleDays: 21,
+      openedShelfLifeDays: 45,
+      unopenedShelfLifeDays: 180,
+      defaultPackAmount: 450,
+      defaultPackGroup: "weight_g",
+      sourceRef: "USDA FoodKeeper (Opened ground/whole coffee 2-4w quality)",
+      keywords: [
+        "원두", "커피원두", "드립커피", "캡슐커피", "믹스커피", "인스턴트커피", "카누", "콜드브루", "커피",
+        "녹차", "홍차", "보리차", "옥수수수염차", "둥굴레차", "허브티", "티백", "말차",
+        "coffee", "espresso", "cold brew", "k-cup", "nespresso", "green tea", "black tea", "matcha", "tea bag"
+      ],
+      excludeKeywords: ["커피우유"]
+    },
+    {
+      code: "beverages_juice_soda",
+      labelKo: "생수 · 주스 · 탄산 · 음료",
+      defaultStorage: "fridge",
+      baseCycleDays: 10,
+      openedShelfLifeDays: 14,
+      unopenedShelfLifeDays: 180,
+      defaultPackAmount: 1500,
+      defaultPackGroup: "volume_ml",
+      sourceRef: "USDA FoodKeeper (Opened juice 7-10d refrigerated) & 가구 소비주기",
+      keywords: [
+        "생수", "삼다수", "탄산수", "스파클링", "콜라", "사이다", "제로콜라", "오렌지주스", "사과주스", "주스",
+        "식혜", "수정과", "이온음료", "포카리", "콤부차", "아이스티", "밀크티", "코코넛워터", "음료",
+        "sparkling water", "mineral water", "soda", "cola", "coke", "sprite", "orange juice", "apple juice", "juice", "kombucha", "coconut water", "iced tea"
+      ],
+      excludeKeywords: ["레몬즙", "매실청"]
+    },
+
+    // ── 6. 오일 · 양념 · 장류 · 소스 · 스프레드 ──────────────────────────
+    {
+      code: "cooking_oil",
+      labelKo: "식용유 · 올리브유 · 참기름",
+      defaultStorage: "pantry",
+      baseCycleDays: 60,
+      openedShelfLifeDays: 120,
+      unopenedShelfLifeDays: 365,
+      defaultPackAmount: 500,
+      defaultPackGroup: "volume_ml",
+      sourceRef: "USDA FoodKeeper (Opened cooking oil 3-5m pantry)",
+      keywords: [
+        "올리브유", "올리브오일", "엑스트라버진", "식용유", "카놀라유", "해바라기유", "포도씨유", "아보카도오일", "콩기름", "참기름", "들기름", "고추기름",
+        "olive oil", "avocado oil", "canola oil", "vegetable oil", "sesame oil", "cooking oil"
+      ],
+      excludeKeywords: []
+    },
+    {
+      code: "liquid_condiments_sauces",
+      labelKo: "간장 · 굴소스 · 식초 · 액젓 · 요리소스",
+      defaultStorage: "pantry",
+      baseCycleDays: 60,
+      openedShelfLifeDays: 120,
+      unopenedShelfLifeDays: 365,
+      defaultPackAmount: 500,
+      defaultPackGroup: "volume_ml",
+      sourceRef: "USDA FoodKeeper (Opened soy/cooking sauces 3-12m) & 가구 소비주기",
+      keywords: [
+        "양조간장", "진간장", "국간장", "조림간장", "맛간장", "간장", "굴소스", "피쉬소스", "멸치액젓", "까나리액젓", "액젓", "참치액", "연두",
+        "식초", "사과식초", "현미식초", "발사믹", "맛술", "미림", "청주", "요리당", "올리고당", "물엿", "매실청", "쯔유", "돈까스소스", "스테이크소스", "우스터소스", "스리라차", "핫소스", "칠리소스",
+        "파스타소스", "토마토소스", "알프레도소스", "불고기양념", "갈비양념", "찌개양념", "양념소스", "페스토",
+        "soy sauce", "oyster sauce", "fish sauce", "vinegar", "balsamic", "mirin", "teriyaki", "sriracha", "hot sauce", "bbq sauce", "pasta sauce", "marinara", "pesto"
+      ],
+      excludeKeywords: ["간장게장", "간장새우"]
+    },
+    {
+      code: "korean_pastes_jang",
+      labelKo: "고추장 · 된장 · 쌈장",
+      defaultStorage: "fridge",
+      baseCycleDays: 60,
+      openedShelfLifeDays: 180,
+      unopenedShelfLifeDays: 365,
+      defaultPackAmount: 500,
+      defaultPackGroup: "weight_g",
+      sourceRef: "식약처 장류 소비기한 기준 & 개봉 후 냉장 소비주기",
+      keywords: ["고추장", "초고추장", "된장", "재래된장", "쌈장", "청국장", "춘장", "미소된장", "gochujang", "doenjang", "ssamjang", "miso paste"],
+      excludeKeywords: []
+    },
+    {
+      code: "refrigerated_condiments",
+      labelKo: "마요네즈 · 케첩 · 드레싱",
+      defaultStorage: "fridge",
+      baseCycleDays: 45,
+      openedShelfLifeDays: 60,
+      unopenedShelfLifeDays: 180,
+      defaultPackAmount: 400,
+      defaultPackGroup: "weight_g",
+      sourceRef: "USDA FoodKeeper (Opened mayonnaise 2m refrigerated; dressings 1-3m)",
+      keywords: [
+        "마요네즈", "케첩", "케찹", "머스타드", "허니머스타드", "홀그레인", "드레싱", "참깨드레싱", "오리엔탈드레싱", "시저드레싱", "타르타르", "와사비", "생와사비", "겨자", "살사", "후무스", "과카몰리",
+        "mayonnaise", "mayo", "ketchup", "mustard", "salad dressing", "ranch", "wasabi", "salsa", "hummus"
+      ],
+      excludeKeywords: []
+    },
+    {
+      code: "dry_spices_seasonings",
+      labelKo: "소금 · 설탕 · 후추 · 고춧가루 · 향신료",
+      defaultStorage: "pantry",
+      baseCycleDays: 60,
+      openedShelfLifeDays: 180,
+      unopenedShelfLifeDays: 730,
+      defaultPackAmount: 250,
+      defaultPackGroup: "weight_g",
+      sourceRef: "USDA FoodKeeper (Spices/salt/sugar 1-2y+ pantry) & 가구 소비주기",
+      keywords: [
+        "소금", "천일염", "맛소금", "꽃소금", "히말라야솔트", "설탕", "백설탕", "흑설탕", "알룰로스", "스테비아",
+        "후추", "통후추", "고춧가루", "카레가루", "카레여왕", "하이라이스", "다시다", "미원", "코인육수", "치킨파우더", "파프리카가루", "커민", "계피", "시나몬", "허브솔트",
+        "salt", "sugar", "black pepper", "red pepper flakes", "curry powder", "paprika", "cumin", "cinnamon", "garlic powder", "seasoning", "spice"
+      ],
+      excludeKeywords: ["소금빵"]
+    },
+    {
+      code: "jam_spreads_honey",
+      labelKo: "잼 · 땅콩버터 · 꿀 · 스프레드",
+      defaultStorage: "fridge",
+      baseCycleDays: 45,
+      openedShelfLifeDays: 90,
+      unopenedShelfLifeDays: 365,
+      defaultPackAmount: 350,
+      defaultPackGroup: "weight_g",
+      sourceRef: "USDA FoodKeeper (Opened jam/jelly 3-6m fridge; peanut butter 2-3m)",
+      keywords: [
+        "딸기잼", "블루베리잼", "사과잼", "마멀레이드", "잼", "땅콩버터", "피넛버터", "아몬드버터", "누텔라", "카야잼", "꿀", "아카시아꿀", "메이플시럽", "시럽",
+        "jam", "jelly", "marmalade", "peanut butter", "almond butter", "nutella", "honey", "maple syrup"
+      ],
+      excludeKeywords: []
+    },
+
+    // ── 7. 기본 폴백 (미분류 식료품) ──────────────────────────────────────
+    {
+      code: "other_grocery",
+      labelKo: "기타 식료품",
+      defaultStorage: "fridge",
+      baseCycleDays: 10,
+      openedShelfLifeDays: 30,
+      unopenedShelfLifeDays: 60,
+      defaultPackAmount: null,
+      defaultPackGroup: null,
+      sourceRef: "Nuvori Default Grocery Prior (Uncategorized Cap 30d)",
+      keywords: [],
+      excludeKeywords: []
+    }
+  ];
+
+  var categoryMap = {};
+
+  function cloneCategory(cat) {
+    return {
+      code: cat.code,
+      labelKo: cat.labelKo,
+      defaultStorage: cat.defaultStorage,
+      baseCycleDays: cat.baseCycleDays,
+      openedShelfLifeDays: cat.openedShelfLifeDays,
+      unopenedShelfLifeDays: cat.unopenedShelfLifeDays,
+      defaultPackAmount: cat.defaultPackAmount,
+      defaultPackGroup: cat.defaultPackGroup,
+      observedSampleCount: Number(cat.observedSampleCount) || 0,
+      observedMedianCycleDays: (cat.observedMedianCycleDays !== undefined && cat.observedMedianCycleDays !== null)
+        ? Number(cat.observedMedianCycleDays)
+        : null,
+      sourceRef: cat.sourceRef || "",
+      keywords: Array.isArray(cat.keywords) ? cat.keywords.slice() : [],
+      excludeKeywords: Array.isArray(cat.excludeKeywords) ? cat.excludeKeywords.slice() : [],
+      fromRemoteDb: Boolean(cat.fromRemoteDb)
+    };
+  }
+
+  function resetToBuiltinPriors() {
+    categoryMap = {};
+    for (var i = 0; i < BUILTIN_CATEGORIES.length; i++) {
+      var c = cloneCategory(BUILTIN_CATEGORIES[i]);
+      categoryMap[c.code] = c;
+    }
+  }
+
+  resetToBuiltinPriors();
+
+  function clamp(v, lo, hi) {
+    return Math.min(hi, Math.max(lo, v));
+  }
+
+  function getCategory(code) {
+    if (typeof code !== "string") return null;
+    var clean = code.trim().toLowerCase();
+    return categoryMap[clean] ? cloneCategory(categoryMap[clean]) : null;
+  }
+
+  function listCategoryCodes() {
+    var out = [];
+    for (var i = 0; i < BUILTIN_CATEGORIES.length; i++) {
+      out.push(BUILTIN_CATEGORIES[i].code);
+    }
+    var keys = Object.keys(categoryMap);
+    for (var j = 0; j < keys.length; j++) {
+      if (out.indexOf(keys[j]) === -1) out.push(keys[j]);
+    }
+    return out;
+  }
+
+  function listCategories() {
+    return listCategoryCodes().map(function (code) {
+      return cloneCategory(categoryMap[code]);
+    });
+  }
+
+  // Supabase public.food_categories 마스터 테이블 행을 런타임 Prior KB에 안전하게 병합한다.
+  // 클라이언트/외부 입력을 맹신하지 않고 코드 형식·수치 범위·ENUM 허용목록을 모두 검증한다.
+  function applyRemoteCategoryPriors(rows) {
+    if (!Array.isArray(rows)) return { appliedCount: 0 };
+    var applied = 0;
+    for (var i = 0; i < rows.length; i++) {
+      var row = rows[i];
+      if (!row || typeof row !== "object") continue;
+      var code = typeof row.code === "string" ? row.code.trim().toLowerCase() : "";
+      if (!CATEGORY_CODE_RE.test(code)) continue;
+
+      var baseCycle = Number(row.base_cycle_days);
+      var openedCap = Number(row.opened_shelf_life_days);
+      if (!isFinite(baseCycle) || baseCycle < 1 || baseCycle > 365) continue;
+      if (!isFinite(openedCap) || openedCap < 1 || openedCap > 3650) continue;
+
+      var unopenedRaw = row.unopened_shelf_life_days;
+      var unopened = (unopenedRaw !== null && unopenedRaw !== undefined && isFinite(Number(unopenedRaw)) && Number(unopenedRaw) >= 1)
+        ? Math.min(3650, Math.round(Number(unopenedRaw)))
+        : null;
+
+      var storage = VALID_STORAGES.indexOf(row.default_storage) !== -1 ? row.default_storage : "fridge";
+      var packAmt = (row.default_pack_amount !== null && row.default_pack_amount !== undefined && isFinite(Number(row.default_pack_amount)) && Number(row.default_pack_amount) > 0)
+        ? Number(row.default_pack_amount)
+        : null;
+      var packGrp = VALID_PACK_GROUPS.indexOf(row.default_pack_group) !== -1 ? row.default_pack_group : null;
+      if (packAmt === null || packGrp === null) {
+        packAmt = null;
+        packGrp = null;
+      }
+
+      var obsCount = Math.max(0, Math.round(Number(row.observed_sample_count) || 0));
+      var obsMedRaw = row.observed_median_cycle_days;
+      var obsMed = (obsMedRaw !== null && obsMedRaw !== undefined && isFinite(Number(obsMedRaw)) && Number(obsMedRaw) >= 1 && Number(obsMedRaw) <= 365)
+        ? Number(obsMedRaw)
+        : null;
+
+      var existing = categoryMap[code];
+      var merged = existing ? cloneCategory(existing) : {
+        code: code,
+        labelKo: code,
+        defaultStorage: storage,
+        baseCycleDays: Math.round(baseCycle),
+        openedShelfLifeDays: Math.round(openedCap),
+        unopenedShelfLifeDays: unopened,
+        defaultPackAmount: packAmt,
+        defaultPackGroup: packGrp,
+        observedSampleCount: obsCount,
+        observedMedianCycleDays: obsMed,
+        sourceRef: "",
+        keywords: [],
+        excludeKeywords: [],
+        fromRemoteDb: true
+      };
+
+      if (typeof row.label_ko === "string" && row.label_ko.trim()) {
+        merged.labelKo = row.label_ko.trim().slice(0, 80);
+      }
+      merged.defaultStorage = storage;
+      merged.baseCycleDays = Math.round(baseCycle);
+      merged.openedShelfLifeDays = Math.round(openedCap);
+      if (unopened !== null) merged.unopenedShelfLifeDays = unopened;
+      merged.defaultPackAmount = packAmt;
+      merged.defaultPackGroup = packGrp;
+      merged.observedSampleCount = obsCount;
+      merged.observedMedianCycleDays = obsMed;
+      if (typeof row.source_ref === "string" && row.source_ref.trim()) {
+        merged.sourceRef = row.source_ref.trim().slice(0, 160);
+      }
+      merged.fromRemoteDb = true;
+
+      categoryMap[code] = merged;
+      applied++;
+    }
+    return { appliedCount: applied };
+  }
+
+  function isAsciiWord(str) {
+    return /^[a-z0-9\s-]+$/.test(str);
+  }
+
+  function matchesKeyword(haystackLower, haystackCompact, kwLower) {
+    if (!kwLower) return false;
+    if (isAsciiWord(kwLower)) {
+      var escaped = kwLower.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      var re = new RegExp("(^|[^a-z0-9])" + escaped + "($|[^a-z0-9])", "i");
+      return re.test(haystackLower);
+    }
+    if (haystackLower.indexOf(kwLower) !== -1) return true;
+    var kwCompact = kwLower.replace(/\s+/g, "");
+    if (kwCompact.length >= 2 && haystackCompact.indexOf(kwCompact) !== -1) return true;
+    return false;
+  }
+
+  // 품목명 → 가장 구체적인 카테고리 추론 (최장 키워드 매칭 + 부정어 가드)
+  function inferCategoryByName(name) {
+    var s = String(name || "").trim().toLowerCase();
+    if (!s) return null;
+    var sCompact = s.replace(/\s+/g, "");
+
+    var bestCat = null;
+    var bestScore = 0;
+
+    var codes = listCategoryCodes();
+    for (var i = 0; i < codes.length; i++) {
+      var cat = categoryMap[codes[i]];
+      if (!cat || cat.code === "other_grocery" || !Array.isArray(cat.keywords) || cat.keywords.length === 0) {
+        continue;
+      }
+
+      var excluded = false;
+      if (Array.isArray(cat.excludeKeywords)) {
+        for (var e = 0; e < cat.excludeKeywords.length; e++) {
+          var ex = String(cat.excludeKeywords[e] || "").toLowerCase();
+          if (ex && matchesKeyword(s, sCompact, ex)) {
+            excluded = true;
+            break;
+          }
+        }
+      }
+      if (excluded) continue;
+
+      for (var k = 0; k < cat.keywords.length; k++) {
+        var kw = String(cat.keywords[k] || "").toLowerCase();
+        if (!kw) continue;
+        if (matchesKeyword(s, sCompact, kw)) {
+          // 더 긴(구체적인) 키워드 매칭에 높은 점수 부여 (예: "꼬들무" > "무", "올리브유" > "올리브")
+          var score = kw.length * 10 + (s === kw ? 50 : 0);
+          if (score > bestScore) {
+            bestScore = score;
+            bestCat = cat;
+          }
+        }
+      }
+    }
+
+    return bestCat ? cloneCategory(bestCat) : null;
+  }
+
+  // DB 익명 집계(n >= 5)가 존재하면 사전값(baseCycleDays)과 Empirical Bayes 블렌드
+  function computeCalibratedBaseCycle(cat) {
+    var base = Math.max(1, Math.round(Number(cat.baseCycleDays) || 10));
+    var n = Number(cat.observedSampleCount) || 0;
+    var obs = Number(cat.observedMedianCycleDays);
+    if (n >= 5 && isFinite(obs) && obs >= 1) {
+      // 가중치: prior 강도 m=10, 표본이 쌓일수록 익명 중앙값으로 점진 수렴
+      var priorWeight = 10;
+      var blended = (priorWeight * base + n * obs) / (priorWeight + n);
+      return Math.max(1, Math.round(blended));
+    }
+    return base;
+  }
+
+  // 결정론적 Prior 해석기:
+  //   입력: { name, categoryCode, rawCycleDays, householdSize }
+  //   출력: { categoryCode, categoryLabelKo, baseCycleDays, openedShelfLifeDays,
+  //           unopenedShelfLifeDays, defaultStorage, baselineSizeAmount,
+  //           baselineSizeGroup, priorSource }
+  function resolveFoodPrior(input) {
+    var opts = input || {};
+    var name = String(opts.name || "").trim();
+    var reqCode = typeof opts.categoryCode === "string" ? opts.categoryCode.trim().toLowerCase() : "";
+    var rawCycle = Number(opts.rawCycleDays);
+    var householdSize = Number(opts.householdSize);
+
+    var byCode = (reqCode && categoryMap[reqCode]) ? categoryMap[reqCode] : null;
+    var byName = name ? inferCategoryByName(name) : null;
+
+    var chosen = null;
+    var priorSource = "fallback";
+
+    if (byCode && byCode.code !== "other_grocery") {
+      chosen = byCode;
+      priorSource = (byCode.observedSampleCount >= 5 && byCode.observedMedianCycleDays !== null)
+        ? "db_calibrated"
+        : (byCode.fromRemoteDb ? "db_category_kb" : "category_kb");
+    } else if (byName) {
+      chosen = byName;
+      priorSource = (byName.observedSampleCount >= 5 && byName.observedMedianCycleDays !== null)
+        ? "db_calibrated"
+        : (byName.fromRemoteDb ? "db_keyword_kb" : "keyword_kb");
+    } else {
+      chosen = categoryMap.other_grocery;
+      priorSource = "fallback";
+    }
+
+    var openedCap = Math.max(1, Math.round(Number(chosen.openedShelfLifeDays) || 30));
+    var baseCycle;
+    if (chosen.code === "other_grocery") {
+      // 미분류 품목은 LLM의 미개봉 유통기한 환각(예: 90일)을 막기 위해 [3, 30]일로 상한 캡 적용
+      baseCycle = (isFinite(rawCycle) && rawCycle >= 1)
+        ? Math.round(clamp(rawCycle, 3, openedCap))
+        : chosen.baseCycleDays;
+    } else {
+      baseCycle = computeCalibratedBaseCycle(chosen);
+      // 소비주기는 개봉 후 보관 상한을 넘지 않는다
+      baseCycle = Math.min(baseCycle, openedCap);
+    }
+
+    // 가구원 수 보정 (기본 2인 가구 기준 = 1.0x; 1인 가구는 길게, 4인 가구는 짧게)
+    if (isFinite(householdSize) && householdSize >= 1 && householdSize <= 10 && householdSize !== 2) {
+      var hsScale = Math.pow(2 / clamp(householdSize, 1, 6), 0.45);
+      baseCycle = Math.max(1, Math.min(openedCap, Math.round(baseCycle * hsScale)));
+    }
+
+    return {
+      categoryCode: chosen.code,
+      categoryLabelKo: chosen.labelKo,
+      baseCycleDays: baseCycle,
+      openedShelfLifeDays: openedCap,
+      unopenedShelfLifeDays: chosen.unopenedShelfLifeDays || null,
+      defaultStorage: VALID_STORAGES.indexOf(chosen.defaultStorage) !== -1 ? chosen.defaultStorage : "fridge",
+      baselineSizeAmount: chosen.defaultPackAmount || null,
+      baselineSizeGroup: chosen.defaultPackGroup || null,
+      sourceRef: chosen.sourceRef || "",
+      priorSource: priorSource
+    };
+  }
+
+  var api = {
+    BUILTIN_CATEGORIES: BUILTIN_CATEGORIES,
+    VALID_STORAGES: VALID_STORAGES,
+    getCategory: getCategory,
+    listCategoryCodes: listCategoryCodes,
+    listCategories: listCategories,
+    inferCategoryByName: inferCategoryByName,
+    resolveFoodPrior: resolveFoodPrior,
+    applyRemoteCategoryPriors: applyRemoteCategoryPriors,
+    resetToBuiltinPriors: resetToBuiltinPriors
+  };
+
+  if (typeof window !== "undefined") {
+    window.NuvoriFoodPriors = api;
+  }
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = api;
+  }
+})();

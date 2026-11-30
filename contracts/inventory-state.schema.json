@@ -113,6 +113,11 @@
                   "type": "boolean",
                   "default": false,
                   "description": "사용자가 영수증 수정 창에서 소비주기를 수동 수정했는지 여부"
+                },
+                "categoryCode": {
+                  "type": ["string", "null"],
+                  "default": null,
+                  "description": "표준 식료품 카테고리 코드 (public.food_categories.code)"
                 }
               },
               "required": [
@@ -208,6 +213,11 @@
           "enum": ["fridge", "freezer", "pantry"],
           "default": "fridge",
           "description": "보관 위치 (Supabase inventory_items.location 대응)"
+        },
+        "categoryCode": {
+          "type": ["string", "null"],
+          "default": null,
+          "description": "표준 식료품 카테고리 코드 (Supabase food_categories.code / inventory_items.category_code 대응)"
         },
         "boughtDay": {
           "type": "integer",

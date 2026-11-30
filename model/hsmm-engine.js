@@ -39,6 +39,37 @@
   var PACKAGE_SCALE_MAX = 3.0;
   var ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
+  function getFoodPriors() {
+    if (typeof window !== "undefined" && window.NuvoriFoodPriors) return window.NuvoriFoodPriors;
+    if (typeof require === "function") {
+      try { return require("./food-priors.js"); } catch (_) {}
+    }
+    return null;
+  }
+
+  function resolveFoodPrior(input) {
+    var fp = getFoodPriors();
+    if (fp && typeof fp.resolveFoodPrior === "function") {
+      return fp.resolveFoodPrior(input);
+    }
+    var opts = input || {};
+    var name = String(opts.name || "").trim();
+    var raw = Number(opts.rawCycleDays);
+    var cycle = (isFinite(raw) && raw >= 1) ? Math.min(30, Math.max(3, Math.round(raw))) : inferCycleDaysByName(name);
+    return {
+      categoryCode: "other_grocery",
+      categoryLabelKo: "기타 식료품",
+      baseCycleDays: cycle,
+      openedShelfLifeDays: 30,
+      unopenedShelfLifeDays: 60,
+      defaultStorage: "fridge",
+      baselineSizeAmount: null,
+      baselineSizeGroup: null,
+      sourceRef: "",
+      priorSource: "fallback"
+    };
+  }
+
   function clamp(val, min, max) {
     return Math.min(max, Math.max(min, val));
   }
@@ -136,6 +167,13 @@
     if (s.indexOf("쌀") !== -1 || s.indexOf("rice") !== -1) {
       return { group: "weight_g", amount: 4000 };
     }
+    var fp = getFoodPriors();
+    if (fp && typeof fp.inferCategoryByName === "function") {
+      var cat = fp.inferCategoryByName(name);
+      if (cat && cat.defaultPackGroup && cat.defaultPackAmount > 0) {
+        return { group: cat.defaultPackGroup, amount: cat.defaultPackAmount };
+      }
+    }
     return null;
   }
 
@@ -156,10 +194,19 @@
       baselineAmount = itemBaseAmt;
       baselineGroup = itemBaseGrp;
     } else if (pkg.group) {
-      var inferred = inferDefaultBaselineSize(item && item.name);
-      if (inferred && inferred.group === pkg.group) {
-        baselineAmount = inferred.amount;
-        baselineGroup = inferred.group;
+      var fp = getFoodPriors();
+      var catByCode = (item && item.categoryCode && fp && typeof fp.getCategory === "function")
+        ? fp.getCategory(item.categoryCode)
+        : null;
+      if (catByCode && catByCode.defaultPackGroup === pkg.group && catByCode.defaultPackAmount > 0) {
+        baselineAmount = catByCode.defaultPackAmount;
+        baselineGroup = catByCode.defaultPackGroup;
+      } else {
+        var inferred = inferDefaultBaselineSize(item && item.name);
+        if (inferred && inferred.group === pkg.group) {
+          baselineAmount = inferred.amount;
+          baselineGroup = inferred.group;
+        }
       }
     }
 
@@ -581,6 +628,7 @@
     formatPackageBadge: formatPackageBadge,
     computeHsmmBelief: computeHsmmBelief,
     inferCycleDaysByName: inferCycleDaysByName,
+    resolveFoodPrior: resolveFoodPrior,
     evaluateItemForOffset: evaluateItemForOffset,
     evaluateItemAtDate: evaluateItemAtDate,
     predictInventory: predictInventory,

@@ -12,6 +12,7 @@
 if (typeof globalThis.window === "undefined") {
   globalThis.window = globalThis;
 }
+require("../food-priors.js");
 require("../hsmm-engine.js");
 
 var NuvoriModel = globalThis.NuvoriModel;
@@ -461,6 +462,87 @@ describe("BTYD 활성 스테이플 감쇠(Dormancy) — 1회 구매 노이즈 �
   assert(sum.oneOffBuyEntries.length === 1 && sum.oneOffBuyEntries[0].item.id === "oo_milk", "다시 살까요 1개(oo_milk)");
   assert(sum.dormantCount === 1 && sum.dormantEntries[0].item.id === "dm_fish", "휴면 1개(dm_fish)");
   assert(sum.okCount === 1 && approxEq(sum.savedMoney, 9.00, 1e-6), "휴면 품목($12)은 절약액에서 제외되어 savedMoney=$9.00");
+});
+
+// ============================================================
+describe("Food Category Prior KB (food-priors.js) — 47종 외부 근거 기반 Prior & DB 오버라이드", function () {
+  var fp = globalThis.NuvoriFoodPriors;
+  assert(typeof fp === "object" && Array.isArray(fp.BUILTIN_CATEGORIES), "NuvoriFoodPriors 전역 노출");
+  assert(fp.BUILTIN_CATEGORIES.length === 47, "표준 카테고리 47종 정의 (got " + fp.BUILTIN_CATEGORIES.length + ")");
+
+  // 모든 카테고리의 기본 불변식 검증: baseCycleDays <= openedShelfLifeDays, 유효 storage/packGroup
+  fp.BUILTIN_CATEGORIES.forEach(function (c) {
+    assert(/^[a-z0-9_]{2,48}$/.test(c.code), c.code + " 코드 포맷 유효");
+    assert(c.baseCycleDays >= 1 && c.baseCycleDays <= c.openedShelfLifeDays,
+      c.code + ": baseCycleDays(" + c.baseCycleDays + ") <= openedShelfLifeDays(" + c.openedShelfLifeDays + ")");
+    assert(fp.VALID_STORAGES.indexOf(c.defaultStorage) !== -1, c.code + " 보관 위치 유효");
+  });
+
+  // 핵심 실전 매칭 + 부정어 가드 (대림 선 꼬들무 90일 환각 원천 차단!)
+  var kk = fp.resolveFoodPrior({ name: "대림 선 꼬들무", rawCycleDays: 90 });
+  assert(kk.categoryCode === "pickled_banchan" && kk.baseCycleDays === 12 && kk.openedShelfLifeDays === 21 && kk.defaultStorage === "fridge",
+    "대림 선 꼬들무(raw 90일) → pickled_banchan 12일 / 상한 21일 / fridge (got " + JSON.stringify(kk) + ")");
+
+  var egg = fp.resolveFoodPrior({ name: "무항생제 계란 30구" });
+  assert(egg.categoryCode === "eggs" && egg.baseCycleDays === 12, "무항생제 계란 → eggs (무 오매칭 방지)");
+
+  var crab = fp.resolveFoodPrior({ name: "간장게장" });
+  assert(crab.categoryCode === "fresh_banchan_namul" && crab.baseCycleDays === 5, "간장게장 → fresh_banchan_namul 5일 (간장 60일 오매칭 방지)");
+
+  var sauce = fp.resolveFoodPrior({ name: "순두부 찌개 양념" });
+  assert(sauce.categoryCode === "liquid_condiments_sauces", "순두부 찌개 양념 → liquid_condiments_sauces (두부 오매칭 방지)");
+
+  var saltBread = fp.resolveFoodPrior({ name: "소금빵" });
+  assert(saltBread.categoryCode === "bread_bakery", "소금빵 → bread_bakery (소금 60일 오매칭 방지)");
+
+  var oatMilk = fp.resolveFoodPrior({ name: "오트밀크 1L" });
+  assert(oatMilk.categoryCode === "milk_fresh_dairy" && oatMilk.baseCycleDays === 8, "오트밀크 → milk_fresh_dairy");
+
+  var mandu = fp.resolveFoodPrior({ name: "비비고 왕교자" });
+  assert(mandu.categoryCode === "frozen_dumplings_meals" && mandu.defaultStorage === "freezer", "비비고 왕교자 → freezer");
+
+  var ramen = fp.resolveFoodPrior({ name: "신라면 5봉지" });
+  assert(ramen.categoryCode === "instant_noodles_ramen" && ramen.defaultStorage === "pantry", "신라면 → pantry");
+
+  var unknown = fp.resolveFoodPrior({ name: "미지의 수입 특산품", rawCycleDays: 90 });
+  assert(unknown.categoryCode === "other_grocery" && unknown.baseCycleDays === 30,
+    "미분류 품목 rawCycleDays=90 → 30일 상한 캡 (got " + unknown.baseCycleDays + ")");
+
+  // 가구원 수 보정 (1인 가구↑, 4인 가구↓, 개봉 상한 준수)
+  var kk1 = fp.resolveFoodPrior({ name: "대림 선 꼬들무", householdSize: 1 });
+  var kk4 = fp.resolveFoodPrior({ name: "대림 선 꼬들무", householdSize: 4 });
+  assert(kk1.baseCycleDays > kk.baseCycleDays && kk1.baseCycleDays <= kk.openedShelfLifeDays,
+    "1인 가구 보정 증가 & 상한 준수 (" + kk1.baseCycleDays + ")");
+  assert(kk4.baseCycleDays < kk.baseCycleDays && kk4.baseCycleDays >= 1,
+    "4인 가구 보정 감소 (" + kk4.baseCycleDays + ")");
+
+  // hsmm-engine.js 연동: 꼬들무 500g(기준 250g 대비 2배) 자동 스케일링
+  var kkBig = NuvoriModel.computeEffectiveCycleDays({ name: "대림 선 꼬들무", categoryCode: "pickled_banchan", cycleDays: 12, quantity: 1, sizeValue: 500, sizeUnit: "g" });
+  assert(kkBig > 12 && kkBig <= 24, "꼬들무 500g → 기준 250g 대비 유효 주기 확장 (got " + kkBig + ")");
+
+  // DB 마스터 오버라이드(applyRemoteCategoryPriors) + 익명 집계(n>=5) EB 블렌드 + 비정상 입력 거부
+  var applyRes = fp.applyRemoteCategoryPriors([
+    {
+      code: "pickled_banchan",
+      label_ko: "절임반찬 (DB 마스터)",
+      default_storage: "fridge",
+      base_cycle_days: 12,
+      opened_shelf_life_days: 21,
+      unopened_shelf_life_days: 75,
+      default_pack_amount: 250,
+      default_pack_group: "weight_g",
+      observed_sample_count: 20,
+      observed_median_cycle_days: 18
+    },
+    { code: "BAD CODE!!", base_cycle_days: 10, opened_shelf_life_days: 20 },
+    { code: "eggs", base_cycle_days: -5, opened_shelf_life_days: 28 }
+  ]);
+  assert(applyRes.appliedCount === 1, "유효한 DB 행 1건만 반영, 비정상 행 2건 거부");
+  var kkCal = fp.resolveFoodPrior({ name: "대림 선 꼬들무" });
+  assert(kkCal.priorSource === "db_calibrated" && kkCal.baseCycleDays === 16,
+    "DB 익명 집계(n=20, median=18) EB 블렌드: (10*12+20*18)/30 = 16일 (got " + kkCal.baseCycleDays + ")");
+  fp.resetToBuiltinPriors();
+  assert(fp.resolveFoodPrior({ name: "대림 선 꼬들무" }).baseCycleDays === 12, "resetToBuiltinPriors 원복 완료");
 });
 
 // ============================================================

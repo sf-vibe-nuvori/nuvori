@@ -1784,7 +1784,8 @@
 
   <!-- 공유 모듈: model/hsmm-engine.js, packages/{api-client,store,receipt-service} 가
        배포 시 web/ 디렉토리로 복사됨 (netlify.toml의 build command 참조) -->
-  <script src="hsmm-engine.js"></script>
+  <script src="food-priors.js"></script>
+<script src="hsmm-engine.js"></script>
   <script src="api-client.js"></script>
   <script src="inventory-store.js"></script>
   <script src="receipt-service.js"></script>
@@ -1935,14 +1936,22 @@
             return true;
           }
         }
+        var addPrior = (window.NuvoriModel && typeof window.NuvoriModel.resolveFoodPrior === "function")
+          ? window.NuvoriModel.resolveFoodPrior({ name: trimmed })
+          : null;
+        var initCycle = addPrior ? addPrior.baseCycleDays : 10;
         state.items.unshift({
           id: "buy_" + Date.now() + "_" + Math.floor(Math.random() * 1000),
           thumbKey: inferThumbKey(trimmed),
           name: trimmed,
           price: 4.50,
-          cycleDays: 10,
-          boughtDay: state.dayOffset - 10,
-          lastPurchaseDate: isoFromDaysAgo(10), // 계약 필수 필드 (boughtDay와 일치하는 절대일)
+          categoryCode: addPrior ? addPrior.categoryCode : null,
+          storageLocation: addPrior ? addPrior.defaultStorage : "fridge",
+          baselineSizeAmount: addPrior ? addPrior.baselineSizeAmount : null,
+          baselineSizeGroup: addPrior ? addPrior.baselineSizeGroup : null,
+          cycleDays: initCycle,
+          boughtDay: state.dayOffset - initCycle,
+          lastPurchaseDate: isoFromDaysAgo(initCycle), // 계약 필수 필드 (boughtDay와 일치하는 절대일)
           manualNeedToBuy: true,
           isManuallyAdded: true,
           checkedForOrder: true
@@ -2939,9 +2948,6 @@
             nameIn.type = "text";
             nameIn.placeholder = "품목명 (예: 유기농 우유)";
             nameIn.value = it.name;
-            nameIn.addEventListener("input", function() {
-              it.name = nameIn.value;
-            });
             row.appendChild(nameIn);
 
             var qtyIn = document.createElement("input");
@@ -3004,11 +3010,29 @@
             cycleIn.className = "cycle-input";
             cycleIn.min = "1";
             cycleIn.max = "365";
-            cycleIn.title = "예상 소비주기(일)";
+            var initRowPrior = (window.NuvoriModel && typeof window.NuvoriModel.resolveFoodPrior === "function")
+              ? window.NuvoriModel.resolveFoodPrior({ name: it.name, categoryCode: it.categoryCode })
+              : null;
+            cycleIn.title = (initRowPrior && initRowPrior.categoryCode !== "other_grocery")
+              ? ("예상 소비주기(일) · " + initRowPrior.categoryLabelKo + " 기본 " + initRowPrior.baseCycleDays + "일 (개봉 상한 " + initRowPrior.openedShelfLifeDays + "일)")
+              : "예상 소비주기(일)";
             cycleIn.value = it.cycleDays || 7;
             cycleIn.addEventListener("input", function() {
               it.cycleDays = parseInt(cycleIn.value, 10) || 7;
               it.cycleDaysManual = true;
+            });
+            nameIn.addEventListener("input", function() {
+              it.name = nameIn.value;
+              if (!it.cycleDaysManual && window.NuvoriModel && typeof window.NuvoriModel.resolveFoodPrior === "function") {
+                var livePrior = window.NuvoriModel.resolveFoodPrior({ name: it.name });
+                if (livePrior && livePrior.categoryCode !== "other_grocery") {
+                  it.categoryCode = livePrior.categoryCode;
+                  it.storageLocation = livePrior.defaultStorage;
+                  it.cycleDays = livePrior.baseCycleDays;
+                  cycleIn.value = livePrior.baseCycleDays;
+                  cycleIn.title = "예상 소비주기(일) · " + livePrior.categoryLabelKo + " 기본 " + livePrior.baseCycleDays + "일 (개봉 상한 " + livePrior.openedShelfLifeDays + "일)";
+                }
+              }
             });
             row.appendChild(cycleIn);
 
@@ -3103,14 +3127,22 @@
             found.price = parsedPrice;
           }
         } else {
+          var newPrior = (window.NuvoriModel && typeof window.NuvoriModel.resolveFoodPrior === "function")
+            ? window.NuvoriModel.resolveFoodPrior({ name: name })
+            : null;
+          var newCycle = newPrior ? newPrior.baseCycleDays : 10;
           state.items.unshift({
             id: "buy_" + Date.now(),
             thumbKey: inferThumbKey(name),
             name: name,
             price: price,
-            cycleDays: 10,
-            boughtDay: state.dayOffset - 10,
-            lastPurchaseDate: isoFromDaysAgo(10), // 계약 필수 필드 (boughtDay와 일치하는 절대일)
+            categoryCode: newPrior ? newPrior.categoryCode : null,
+            storageLocation: newPrior ? newPrior.defaultStorage : "fridge",
+            baselineSizeAmount: newPrior ? newPrior.baselineSizeAmount : null,
+            baselineSizeGroup: newPrior ? newPrior.baselineSizeGroup : null,
+            cycleDays: newCycle,
+            boughtDay: state.dayOffset - newCycle,
+            lastPurchaseDate: isoFromDaysAgo(newCycle), // 계약 필수 필드 (boughtDay와 일치하는 절대일)
             manualNeedToBuy: true,
             isManuallyAdded: true,
             checkedForOrder: true
@@ -3842,7 +3874,45 @@
           handCell.appendChild(el("div", "stage-label", stage.label));
           row.appendChild(handCell);
 
-          row.appendChild(el("div", "cons-cell-speed cons-speed", speedText));
+          var matchedReceipts = getReceiptsForItem(item, state.receipts);
+          var rc = matchedReceipts.length;
+          var itemPrior = (window.NuvoriModel && typeof window.NuvoriModel.resolveFoodPrior === "function")
+            ? window.NuvoriModel.resolveFoodPrior({ name: item.name, categoryCode: item.categoryCode })
+            : null;
+          var hasSpecificPrior = Boolean(itemPrior && itemPrior.categoryCode !== "other_grocery");
+          var speedSubText = item.cycleDaysManual
+            ? "직접 설정"
+            : (rc >= 2
+              ? ("반복 학습 (" + rc + "회)")
+              : (hasSpecificPrior
+                ? (itemPrior.categoryLabelKo.split(" (")[0] + " 기준")
+                : "AI 초기 추정"));
+
+          var speedCell = el("div", "cons-cell-speed cons-speed");
+          speedCell.appendChild(el("div", "", speedText));
+          var speedSub = el("div", "cons-sub", speedSubText);
+          if (hasSpecificPrior && itemPrior.sourceRef) {
+            speedSub.title = itemPrior.categoryLabelKo + " · 기본 " + itemPrior.baseCycleDays + "일 (개봉 상한 " + itemPrior.openedShelfLifeDays + "일) · " + itemPrior.sourceRef;
+          }
+          speedCell.appendChild(speedSub);
+          if (rc <= 1 && !item.cycleDaysManual && hasSpecificPrior && Number(item.cycleDays) > itemPrior.openedShelfLifeDays) {
+            var applyPriorBtn = el("button", "cons-basis-btn", "상식 " + itemPrior.baseCycleDays + "일 적용");
+            applyPriorBtn.type = "button";
+            applyPriorBtn.style.marginTop = "4px";
+            applyPriorBtn.title = itemPrior.categoryLabelKo + " 상식 기준(" + itemPrior.baseCycleDays + "일)으로 소비주기를 보정합니다.";
+            (function(targetItem, targetPrior) {
+              applyPriorBtn.addEventListener("click", function() {
+                targetItem.cycleDays = targetPrior.baseCycleDays;
+                targetItem.categoryCode = targetPrior.categoryCode;
+                targetItem.storageLocation = targetPrior.defaultStorage;
+                showToast("✓ '" + targetItem.name + "' 소비주기를 " + targetPrior.categoryLabelKo.split(" (")[0] + " 기준(" + targetPrior.baseCycleDays + "일)으로 보정했어요.");
+                renderAll();
+                persistDomainState();
+              });
+            })(item, itemPrior);
+            speedCell.appendChild(applyPriorBtn);
+          }
+          row.appendChild(speedCell);
 
           var outCell = el("div", "cons-cell-out");
           var outClass;
@@ -3867,8 +3937,6 @@
           outCell.appendChild(el("span", outClass, outText));
           row.appendChild(outCell);
 
-          var matchedReceipts = getReceiptsForItem(item, state.receipts);
-          var rc = matchedReceipts.length;
           if (rc > 0) {
             var basisCell = el("div", "cons-cell-basis cons-basis");
             var hasAnyImg = matchedReceipts.some(function(r) { return Boolean(r && r.imagePath); });

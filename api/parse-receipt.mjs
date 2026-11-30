@@ -1,3 +1,5 @@
+import foodPriors from "../model/food-priors.js";
+
 const ALLOWED_MIME_TYPES = new Set([
   "image/jpeg",
   "image/png",
@@ -5,6 +7,9 @@ const ALLOWED_MIME_TYPES = new Set([
   "image/heic",
   "image/heif"
 ]);
+
+const CATEGORY_ENUM = foodPriors.listCategoryCodes();
+const ALLOWED_CATEGORY_CODES = new Set(CATEGORY_ENUM);
 
 const ALLOWED_SIZE_UNITS = new Set([
   "g",
@@ -59,7 +64,7 @@ function sanitizeExistingNames(list) {
   return out;
 }
 
-function normalizeParsedPayload(parsed, fallbackDate) {
+export function normalizeParsedPayload(parsed, fallbackDate) {
   const isValid = Boolean(parsed && parsed.isValidGroceryReceipt !== false);
   const rawItems = Array.isArray(parsed && parsed.items) ? parsed.items : [];
   const items = isValid
@@ -71,6 +76,8 @@ function normalizeParsedPayload(parsed, fallbackDate) {
           const priceNum = Number(it.price);
           const qtyNum = Number(it.quantity);
           const cycleNum = Number(it.cycleDays);
+          const rawCat = typeof it.categoryCode === "string" ? it.categoryCode.trim().toLowerCase() : "";
+          const validCat = ALLOWED_CATEGORY_CODES.has(rawCat) ? rawCat : null;
           const sizeValNum = it.sizeValue === null || it.sizeValue === undefined || it.sizeValue === ""
             ? null
             : Number(it.sizeValue);
@@ -80,13 +87,23 @@ function normalizeParsedPayload(parsed, fallbackDate) {
               ? Math.round(sizeValNum * 1000) / 1000
               : null;
 
+          // 결정론적 Prior KB 조회: 미개봉 유통기한 환각(예: 꼬들무 90일)을 차단하고
+          // 카테고리별 실제 소비주기(개봉 후 보관 상한 캡 포함) 및 권장 보관 위치를 산출한다.
+          const prior = foodPriors.resolveFoodPrior({
+            name,
+            categoryCode: validCat,
+            rawCycleDays: Number.isFinite(cycleNum) && cycleNum >= 1 ? Math.round(cycleNum) : null
+          });
+
           return {
             name,
             price: Number.isFinite(priceNum) && priceNum >= 0 ? Math.round(priceNum * 100) / 100 : 0,
             quantity: Number.isFinite(qtyNum) && qtyNum >= 1 ? Math.round(qtyNum) : 1,
             sizeValue: validSizeValue,
             sizeUnit: validSizeValue !== null ? sizeUnit : null,
-            cycleDays: Number.isFinite(cycleNum) && cycleNum >= 1 ? Math.round(cycleNum) : 10
+            categoryCode: prior.categoryCode,
+            storageLocation: prior.defaultStorage,
+            cycleDays: prior.baseCycleDays
           };
         })
         .filter(Boolean)
@@ -173,7 +190,8 @@ export default async (req) => {
       "   - quantity: 구매 개수/팩 수(양의 정수, 기본 1). 예: '2 @ $3.99'면 quantity=2, '1.45 lb' 무게 판매 단일 품목이면 quantity=1.\n" +
       "   - sizeValue: 영수증에 명시된 1개당 용량/중량 숫자(예: '16 oz'→16, '1.89L'→1.89, '1.45 lb'→1.45, '12ct'→12). 영수증에 용량/무게 표기가 전혀 없으면 null.\n" +
       "   - sizeUnit: sizeValue의 표준 단위. 반드시 ['g','kg','oz','lb','ml','l','fl_oz','gal','ea','pack','bunch'] 중 하나를 선택하고, sizeValue가 null이면 null.\n" +
-      "   - cycleDays: 일반 가정 기준(1팩/기본 용량) 소비주기 일수(잎채소/생선/베리류 4~5일, 우유/두부/계란/육류 7~10일, 라면/파스타/냉동식품 21일, 양념/오일/쌀 60일).";
+      "   - categoryCode: 가장 알맞은 표준 식품 카테고리 코드 1개 선택 (예: 꼬들무·단무지·장아찌·피클='pickled_banchan', 김치='kimchi_fermented', 나물·조림·젓갈·게장='fresh_banchan_namul', 어묵·맛살='fish_cake_surimi', 두부='tofu_soy_curd', 우유·두유='milk_fresh_dairy', 계란='eggs', 잎채소='leafy_greens', 라면='instant_noodles_ramen', 냉동만두='frozen_dumplings_meals', 참치캔·스팸='canned_fish_meat', 간장·굴소스·양념소스='liquid_condiments_sauces', 고추장·된장='korean_pastes_jang', 식용유·올리브유='cooking_oil', 해당 없음='other_grocery').\n" +
+      "   - cycleDays: 미개봉 유통기한이 아닌, 일반 2인 가구가 1팩을 개봉 후 다 먹는 현실적인 소비주기 일수(1~60 사이 정수; 소포장 반찬·절임류 10~14일, 잎채소/생선 4~5일, 우유/두부/육류 6~10일, 라면/김치/냉동만두 21일, 양념/오일 60일).";
 
     const models = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-3.5-flash-lite"];
     let lastStatus = 502;
@@ -222,9 +240,13 @@ export default async (req) => {
                         nullable: true,
                         enum: ["g", "kg", "oz", "lb", "ml", "l", "fl_oz", "gal", "ea", "pack", "bunch"]
                       },
+                      categoryCode: {
+                        type: "STRING",
+                        enum: CATEGORY_ENUM
+                      },
                       cycleDays: { type: "INTEGER" }
                     },
-                    required: ["name", "price", "cycleDays"]
+                    required: ["name", "price", "categoryCode", "cycleDays"]
                   }
                 }
               },

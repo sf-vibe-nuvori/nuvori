@@ -8,6 +8,7 @@ if (typeof globalThis.window === "undefined") {
   globalThis.window = globalThis;
 }
 
+require("../../../model/food-priors.js");
 require("../../../model/hsmm-engine.js");
 var storeLib = require("../inventory-store.js");
 
@@ -36,9 +37,11 @@ function makeMemoryStorage() {
 function makeMockSupabase(opts) {
   var o = opts || {};
   var schemaMissing = Boolean(o.schemaMissing);
+  var categorySchemaMissing = Boolean(o.categorySchemaMissing);
   var bucketMissing = Boolean(o.bucketMissing);
   var forceSignedUrlScheme = o.forceSignedUrlScheme || "https://vapzxslqrcvuuyfmpljy.supabase.co/storage/v1/object/sign/receipts/";
   var db = {
+    food_categories: Array.isArray(o.foodCategories) ? JSON.parse(JSON.stringify(o.foodCategories)) : [],
     stores: [],
     ingredients: [],
     inventory_events: [],
@@ -53,6 +56,7 @@ function makeMockSupabase(opts) {
     updates: 0,
     deletes: 0,
     upserts: 0,
+    rpcCalls: [],
     storageUploads: 0,
     storageSignedUrls: 0,
     storageDeletes: 0
@@ -70,6 +74,7 @@ function makeMockSupabase(opts) {
   function makeQuery(table) {
     var filters = [];
     var op = "select";
+    var selectCols = "";
     var payload = null;
     var wantSingle = false;
 
@@ -79,6 +84,30 @@ function makeMockSupabase(opts) {
           data: null,
           error: { code: "42703", message: "column inventory_items.size_value does not exist" }
         });
+      }
+      if (categorySchemaMissing) {
+        if (table === "food_categories") {
+          return Promise.resolve({
+            data: null,
+            error: { code: "42P01", message: "relation \"public.food_categories\" does not exist" }
+          });
+        }
+        if (op === "select" && /category_code/.test(selectCols)) {
+          return Promise.resolve({
+            data: null,
+            error: { code: "42703", message: "column " + table + ".category_code does not exist" }
+          });
+        }
+        if ((op === "insert" || op === "update") && payload) {
+          var arrP = Array.isArray(payload) ? payload : [payload];
+          var hasCatCol = arrP.some(function (r) { return r && Object.prototype.hasOwnProperty.call(r, "category_code"); });
+          if (hasCatCol) {
+            return Promise.resolve({
+              data: null,
+              error: { code: "PGRST204", message: "Could not find the 'category_code' column of '" + table + "' in the schema cache" }
+            });
+          }
+        }
       }
       if (op === "select") {
         stats.selects++;
@@ -148,7 +177,7 @@ function makeMockSupabase(opts) {
     }
 
     var builder = {
-      select: function () { return builder; },
+      select: function (cols) { selectCols = String(cols || ""); return builder; },
       upsert: function (p) { op = "upsert"; payload = p; return builder; },
       insert: function (p) { op = "insert"; payload = p; return builder; },
       update: function (p) { op = "update"; payload = p; return builder; },
@@ -170,8 +199,12 @@ function makeMockSupabase(opts) {
     _setSignedUrlPrefix: function (prefix) { forceSignedUrlScheme = prefix; },
     from: function (table) { return makeQuery(table); },
     rpc: function (fnName, args) {
+      stats.rpcCalls.push({ fn: fnName, args: args });
       if (schemaMissing) {
         return Promise.resolve({ data: null, error: { code: "42883", message: "function public." + fnName + " does not exist" } });
+      }
+      if (categorySchemaMissing && fnName === "ensure_ingredient_with_category") {
+        return Promise.resolve({ data: null, error: { code: "42883", message: "function public.ensure_ingredient_with_category does not exist" } });
       }
       if (fnName === "ensure_store") {
         var foundS = db.stores.find(function (s) { return s.name.toLowerCase() === args.p_name.toLowerCase(); });
@@ -180,10 +213,21 @@ function makeMockSupabase(opts) {
         db.stores.push(newS);
         return Promise.resolve({ data: newS.id, error: null });
       }
-      if (fnName === "ensure_ingredient") {
+      if (fnName === "ensure_ingredient" || fnName === "ensure_ingredient_with_category") {
         var foundI = db.ingredients.find(function (i) { return i.name.toLowerCase() === args.p_name.toLowerCase(); });
-        if (foundI) return Promise.resolve({ data: foundI.id, error: null });
-        var newI = { id: seq++, name: args.p_name, default_unit: args.p_default_unit, shelf_life_days: args.p_shelf_life_days };
+        if (foundI) {
+          if (args.p_category_code && !foundI.category_code) foundI.category_code = args.p_category_code;
+          if (args.p_opened_shelf_life_days && !foundI.opened_shelf_life_days) foundI.opened_shelf_life_days = args.p_opened_shelf_life_days;
+          return Promise.resolve({ data: foundI.id, error: null });
+        }
+        var newI = {
+          id: seq++,
+          name: args.p_name,
+          default_unit: args.p_default_unit,
+          shelf_life_days: args.p_shelf_life_days,
+          category_code: args.p_category_code || null,
+          opened_shelf_life_days: args.p_opened_shelf_life_days || null
+        };
         db.ingredients.push(newI);
         return Promise.resolve({ data: newI.id, error: null });
       }
@@ -473,6 +517,79 @@ async function runAll() {
   });
   var dRepRes = await dStoreRepurchase.onSessionChange(cleanSession, 0, "2026-12-10");
   assert(dRepRes.state.items[0].dismissed === false, "재구매(lastPurchaseDate 변경) 시 dismissed 자동 해제");
+  console.log("  -> OK\n");
+
+  // 6) 0005 food_categories DB 마스터 연동 + ensure_ingredient_with_category + 0005 미적용 시 무중단 0003 폴백
+  console.log("SupabaseAdapter — 0005 food_categories 마스터 로드 & category_code 라운드트립 & 무중단 폴백");
+  var fp = globalThis.NuvoriFoodPriors;
+  fp.resetToBuiltinPriors();
+  var sb0005 = makeMockSupabase({
+    schemaMissing: false,
+    foodCategories: [
+      {
+        code: "pickled_banchan",
+        label_ko: "절임반찬 (DB 시드)",
+        default_storage: "fridge",
+        base_cycle_days: 14,
+        opened_shelf_life_days: 21,
+        unopened_shelf_life_days: 75,
+        default_pack_amount: 250,
+        default_pack_group: "weight_g",
+        observed_sample_count: 0,
+        observed_median_cycle_days: null,
+        source_ref: "DB Master Seed"
+      }
+    ]
+  });
+  var store0005 = storeLib.createStore({
+    storage: makeMemoryStorage(),
+    getSupabaseClient: function () { return sb0005; },
+    getSession: function () { return cleanSession; }
+  });
+  await store0005.onSessionChange(cleanSession, 0, "2026-11-30");
+  assert(fp.resolveFoodPrior({ name: "대림 선 꼬들무" }).baseCycleDays === 14,
+    "로그인 시 DB food_categories 마스터 값(14일)이 런타임 Prior KB에 자동 반영됨");
+  var save0005 = await store0005.saveSync({
+    items: [{
+      id: "kk_1", name: "대림 선 꼬들무", price: 3.99, lastStore: "H-Mart",
+      lastPurchaseDate: "2026-11-30", quantity: 1, categoryCode: "pickled_banchan",
+      cycleDays: 14, storageLocation: "fridge", boughtDay: 0
+    }],
+    receipts: [{
+      id: "rcpt_kk", storeName: "H-Mart", purchaseDate: "2026-11-30",
+      addedItemIds: ["kk_1"], prevItemMap: {},
+      items: [{ id: "kk_1", name: "대림 선 꼬들무", price: 3.99, quantity: 1, categoryCode: "pickled_banchan", cycleDays: 14 }]
+    }]
+  }, { subMode: "inventory", recipeMode: "list", dayOffset: 0 }, "2026-11-30");
+  assert(save0005.ok === true, "0005 모드 저장 성공");
+  assert(sb0005._db.inventory_items[0].category_code === "pickled_banchan", "inventory_items.category_code 저장");
+  assert(sb0005._db.receipt_items[0].category_code === "pickled_banchan", "receipt_items.category_code 저장");
+  assert(sb0005._db.ingredients[0].category_code === "pickled_banchan" && sb0005._db.ingredients[0].opened_shelf_life_days === 21,
+    "ensure_ingredient_with_category로 ingredients 마스터에 category_code + opened_shelf_life_days 저장");
+
+  // 0005 미적용 원격 DB (0003/0004만 적용된 상태)에서도 크래시·로컬강등 없이 무중단 동작!
+  fp.resetToBuiltinPriors();
+  var sbPre0005 = makeMockSupabase({ schemaMissing: false, categorySchemaMissing: true });
+  var storePre0005 = storeLib.createStore({
+    storage: makeMemoryStorage(),
+    getSupabaseClient: function () { return sbPre0005; },
+    getSession: function () { return cleanSession; }
+  });
+  var preLoad = await storePre0005.onSessionChange(cleanSession, 0, "2026-11-30");
+  assert(preLoad.mode === "supabase", "0005 미적용 상태에서도 Supabase 모드 유지 (로컬 강등 없음)");
+  var preSave = await storePre0005.saveSync({
+    items: [{
+      id: "kk_pre", name: "대림 선 꼬들무", price: 3.99, lastStore: "H-Mart",
+      lastPurchaseDate: "2026-11-30", quantity: 1, categoryCode: "pickled_banchan",
+      cycleDays: 12, storageLocation: "fridge", boughtDay: 0
+    }],
+    receipts: []
+  }, { subMode: "inventory", recipeMode: "list", dayOffset: 0 }, "2026-11-30");
+  assert(preSave.ok === true && sbPre0005._db.inventory_items.length === 1,
+    "0005 미적용 시 category_code 자동 생략 + ensure_ingredient 폴백으로 정상 저장");
+  assert(!Object.prototype.hasOwnProperty.call(sbPre0005._db.inventory_items[0], "category_code"),
+    "0005 미적용 폴백 시 category_code 컬럼 미전송 확인");
+  fp.resetToBuiltinPriors();
   console.log("  -> OK\n");
 
   console.log("========================================");

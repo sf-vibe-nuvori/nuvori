@@ -33,6 +33,7 @@
 | `lastStore` | `last_store` | text nullable | 마지막 구매 상점명 |
 | `lastPurchaseDate` | `purchased_at` | timestamptz NOT NULL | **절대일 진실의 원천** (`YYYY-MM-DDT00:00:00Z`) |
 | `storageLocation` | `location` | `storage_location` default `'fridge'` | `'fridge'` / `'freezer'` / `'pantry'` |
+| `categoryCode` | `category_code` | `text` FK → `food_categories(code)` nullable | `0005` 표준 식료품 카테고리 Prior 키 (미적용 시 생략 폴백) |
 | `manualNeedToBuy` | `manual_need_to_buy` | boolean NOT NULL default `false` | 수동 구매 플래그 |
 | `isManuallyAdded` | `is_manually_added` | boolean NOT NULL default `false` | 직접 추가 여부 |
 | `checkedForOrder` | `checked_for_order` | boolean NOT NULL default `true` | 주문 체크 여부 |
@@ -61,6 +62,15 @@
 | `sizeUnit` | `size_unit` (`text`) + `unit` (`text`) | 표준 단위 (`sizeUnit` 없으면 `unit='ea'`) |
 | `price` | `total_price` (`numeric`) + `unit_price` (`numeric`) | `unit_price = total_price / quantity` |
 | `cycleDays` | `cycle_days` (`integer`) | OCR/사용자 추정 소비주기 |
+| `categoryCode` | `category_code` (`text` nullable) | `0005` 표준 식료품 카테고리 코드 |
+
+## 2.5 공용 카테고리 Prior 마스터 (`0005_food_category_priors.sql`)
+
+- `public.food_categories`: 47개 표준 식료품 카테고리 Prior 마스터 테이블 (`SELECT`-only RLS, 쓰기는 마이그레이션/`service_role` 전용).
+  - `base_cycle_days`(표준 1팩 소비주기), `opened_shelf_life_days`(개봉 후 보관 상한), `unopened_shelf_life_days`(미개봉 참고값), `default_storage`, `default_pack_amount/group`, `observed_sample_count`, `observed_median_cycle_days` 저장.
+  - 클라이언트(`SupabaseAdapter`)가 세션 초기화/로드 시 읽어 `NuvoriFoodPriors.applyRemoteCategoryPriors()`로 런타임 KB에 병합한다 (`0005` 미적용 시 내장 `model/food-priors.js`로 무중단 폴백).
+- `public.ensure_ingredient_with_category()`: 기존 `ensure_ingredient()`를 유지하면서 `category_code`와 `opened_shelf_life_days`를 안전하게 백필하는 `SECURITY DEFINER` RPC (`authenticated` 전용).
+- `public.recompute_food_category_priors()`: `service_role` 전용 익명 집계 함수(서로 다른 사용자 5명 이상 + 2회 이상 재구매 품목만 중앙값 반영).
 
 ## 3. 보안 & RLS 정책 요약
 

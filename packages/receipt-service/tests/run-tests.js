@@ -9,6 +9,7 @@ if (typeof globalThis.window === "undefined") {
 }
 
 var model = require("../../../model/hsmm-engine.js");
+require("../../../model/food-priors.js");
 var storeLib = require("../../store/inventory-store.js");
 var receiptService = require("../receipt-service.js");
 
@@ -128,6 +129,30 @@ async function runAll() {
     assert(rev.nextState.receipts.length === 2, "영수증 2건으로 복원");
     assert(rev.nextState.items[0].cycleDays === 11 && rev.nextState.items[0].quantity === 2 && rev.nextState.items[0].lastStore === "Trader Joe's",
       "prevItemMap 스냅샷 완벽 복원");
+
+    // 6) Prior KB 통합: categoryCode & storageLocation 자동 설정 (꼬들무→fridge/12일, 신라면→pantry, 왕교자→freezer)
+    var dPrior = receiptService.createDraftFromOcr({
+      storeName: "H-Mart",
+      purchaseDate: "2026-11-30",
+      items: [
+        { name: "대림 선 꼬들무", price: 3.99, quantity: 1 },
+        { name: "신라면 5봉지", price: 5.99, quantity: 1 },
+        { name: "비비고 왕교자", price: 8.99, quantity: 1 }
+      ]
+    }, "2026-11-30");
+    var cPrior = receiptService.commitDraftToDomainState({ items: [], receipts: [] }, dPrior, {
+      model: model, storeLib: storeLib, todayIso: "2026-11-30", dayOffset: 0, nowMs: 4000
+    });
+    assert(cPrior.ok === true, "Prior KB 품목 영수증 커밋 성공");
+    var kkItem = cPrior.nextState.items.find(function (x) { return x.name === "대림 선 꼬들무"; });
+    var ramenItem = cPrior.nextState.items.find(function (x) { return x.name === "신라면 5봉지"; });
+    var manduItem = cPrior.nextState.items.find(function (x) { return x.name === "비비고 왕교자"; });
+    assert(kkItem && kkItem.categoryCode === "pickled_banchan" && kkItem.cycleDays === 12 && kkItem.storageLocation === "fridge",
+      "꼬들무: pickled_banchan / 12일 / fridge");
+    assert(ramenItem && ramenItem.categoryCode === "instant_noodles_ramen" && ramenItem.storageLocation === "pantry",
+      "신라면: instant_noodles_ramen / pantry");
+    assert(manduItem && manduItem.categoryCode === "frozen_dumplings_meals" && manduItem.storageLocation === "freezer",
+      "왕교자: frozen_dumplings_meals / freezer");
   });
 
   // 6) 비동기 OCR 서비스 테스트
