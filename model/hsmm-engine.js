@@ -420,7 +420,7 @@
         Boolean(r.prevItemMap && r.prevItemMap[item.id]);
       if (!hit && Array.isArray(r.items)) {
         for (var j = 0; j < r.items.length; j++) {
-          if (r.items[j] && r.items[j].name === item.name) {
+          if (r.items[j] && ((r.items[j].id && r.items[j].id === item.id) || r.items[j].name === item.name)) {
             hit = true;
             break;
           }

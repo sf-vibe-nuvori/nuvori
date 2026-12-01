@@ -27,6 +27,14 @@
     return null;
   }
 
+  function getFoodPriors() {
+    if (typeof window !== "undefined" && window.NuvoriFoodPriors) return window.NuvoriFoodPriors;
+    if (typeof require === "function") {
+      try { return require("../../model/food-priors.js"); } catch (_) {}
+    }
+    return null;
+  }
+
   function getStoreLib() {
     if (typeof window !== "undefined" && window.NuvoriStore) return window.NuvoriStore;
     if (typeof require === "function") {
@@ -90,9 +98,24 @@
       ? rawStorage
       : (prior ? prior.defaultStorage : "fridge");
 
+    var rawNameStr = (rawItem && typeof rawItem.rawName === "string" && rawItem.rawName.trim())
+      ? rawItem.rawName.trim()
+      : null;
+    var matchedIdStr = (rawItem && typeof rawItem.matchedItemId === "string" && rawItem.matchedItemId.trim())
+      ? rawItem.matchedItemId.trim()
+      : null;
+
     return {
       id: (rawItem && typeof rawItem.id === "string") ? rawItem.id : "",
       name: name,
+      rawName: rawNameStr,
+      matchedItemId: matchedIdStr,
+      matchedItemName: (rawItem && typeof rawItem.matchedItemName === "string" && rawItem.matchedItemName.trim()) ? rawItem.matchedItemName.trim() : null,
+      matchType: (rawItem && typeof rawItem.matchType === "string") ? rawItem.matchType : "none",
+      userMatched: Boolean(rawItem && rawItem.userMatched),
+      skipAutoMatch: Boolean(rawItem && rawItem.skipAutoMatch),
+      suggestedMatchId: (rawItem && typeof rawItem.suggestedMatchId === "string" && rawItem.suggestedMatchId.trim()) ? rawItem.suggestedMatchId.trim() : null,
+      suggestedMatchName: (rawItem && typeof rawItem.suggestedMatchName === "string" && rawItem.suggestedMatchName.trim()) ? rawItem.suggestedMatchName.trim() : null,
       price: (isFinite(priceNum) && priceNum > 0) ? Math.round(priceNum * 100) / 100 : 4.50,
       quantity: pkg.quantity,
       sizeValue: pkg.sizeValue,
@@ -104,10 +127,12 @@
     };
   }
 
-  function createDraftFromOcr(rawDraft, todayIso) {
+  function createDraftFromOcr(rawDraft, todayIso, matchContext) {
     var model = getModel();
+    var foodPriors = getFoodPriors();
     var refToday = (typeof todayIso === "string" && ISO_DATE_RE.test(todayIso)) ? todayIso : getTodayIso();
     var src = rawDraft || {};
+    var resolvedStoreName = String(src.storeName || "마트").trim() || "마트";
     var rawItems = Array.isArray(src.items) ? src.items : [];
     var cleaned = [];
 
@@ -117,10 +142,57 @@
         cleaned.push(normalizeDraftItem(it, model));
       }
     }
+
+    // 신규 영수증 스테이징 시 기존 인벤토리/영수증 별칭 이력과 자동 매칭 및 애매 후보 제안 수행
+    var ctx = matchContext || {};
+    var existingItems = Array.isArray(ctx.existingItems) ? ctx.existingItems : [];
+    if (!src.editingReceiptId && existingItems.length > 0 && foodPriors && typeof foodPriors.findMatchingInventoryItem === "function") {
+      var aliasMap = (typeof foodPriors.buildAliasMapFromReceipts === "function")
+        ? foodPriors.buildAliasMapFromReceipts(Array.isArray(ctx.receipts) ? ctx.receipts : [], existingItems)
+        : null;
+      for (var c = 0; c < cleaned.length; c++) {
+        var line = cleaned[c];
+        if (line.skipAutoMatch) continue;
+        var matchRes = foodPriors.findMatchingInventoryItem(line, existingItems, {
+          storeName: resolvedStoreName,
+          aliasMap: aliasMap,
+          explicitUserSelection: Boolean(line.userMatched)
+        });
+        if (matchRes && matchRes.matchedItem) {
+          line.id = matchRes.matchedItem.id;
+          line.matchedItemId = matchRes.matchedItem.id;
+          line.matchedItemName = matchRes.matchedItem.name;
+          line.matchType = matchRes.matchType || "norm_key";
+          line.suggestedMatchId = null;
+          line.suggestedMatchName = null;
+        } else if (matchRes && matchRes.suggestedItem) {
+          line.matchedItemId = null;
+          line.matchedItemName = null;
+          line.matchType = "suggested";
+          line.suggestedMatchId = matchRes.suggestedItem.id;
+          line.suggestedMatchName = matchRes.suggestedItem.name;
+        } else {
+          line.matchedItemId = null;
+          line.matchedItemName = null;
+          line.matchType = "none";
+          line.suggestedMatchId = null;
+          line.suggestedMatchName = null;
+        }
+      }
+    }
+
     if (cleaned.length === 0) {
       cleaned.push({
         id: "",
         name: "",
+        rawName: null,
+        matchedItemId: null,
+        matchedItemName: null,
+        matchType: "none",
+        userMatched: false,
+        skipAutoMatch: false,
+        suggestedMatchId: null,
+        suggestedMatchName: null,
         price: 4.50,
         quantity: 1,
         sizeValue: null,
@@ -137,7 +209,7 @@
     return {
       editingReceiptId: src.editingReceiptId || null,
       imagePath: (typeof src.imagePath === "string" && src.imagePath.trim()) ? src.imagePath.trim() : null,
-      storeName: String(src.storeName || "마트").trim() || "마트",
+      storeName: resolvedStoreName,
       purchaseDate: pDate,
       note: String(src.note || ""),
       needsApiKeyRetry: Boolean(src.needsApiKeyRetry),
@@ -209,10 +281,21 @@
       });
     }
 
+    var existingItemsForOcr = Array.isArray(opts.existingItems)
+      ? opts.existingItems.map(function (it) {
+          return {
+            id: String((it && it.id) || "").trim(),
+            name: String((it && it.name) || "").trim(),
+            categoryCode: (it && typeof it.categoryCode === "string" && it.categoryCode.trim()) ? it.categoryCode.trim() : null
+          };
+        }).filter(function (it) { return Boolean(it.id && it.name); })
+      : [];
+
     return apiClient.parseReceipt({
       imageBase64: opts.imageBase64,
       mimeType: opts.mimeType || "image/jpeg",
       existingNames: Array.isArray(opts.existingNames) ? opts.existingNames : [],
+      existingItems: existingItemsForOcr,
       todayIso: todayIso
     }).then(function (parsed) {
       if (!parsed || parsed.isValidGroceryReceipt === false || !Array.isArray(parsed.items) || parsed.items.length === 0) {
@@ -237,7 +320,10 @@
         storeName: parsed.storeName || "마트",
         purchaseDate: parsed.purchaseDate || todayIso,
         items: parsed.items
-      }, todayIso);
+      }, todayIso, {
+        existingItems: Array.isArray(opts.existingItems) ? opts.existingItems : [],
+        receipts: Array.isArray(opts.receipts) ? opts.receipts : []
+      });
 
       return {
         ok: true,
@@ -274,6 +360,8 @@
         imageBase64: compressed.base64,
         mimeType: compressed.mimeType,
         existingNames: opts.existingNames,
+        existingItems: opts.existingItems,
+        receipts: opts.receipts,
         todayIso: todayIso,
         apiClient: opts.apiClient
       }).then(function (result) {
@@ -391,14 +479,23 @@
     var workingItems = deepClone((domainState && domainState.items) || []);
     var workingReceipts = deepClone((domainState && domainState.receipts) || []);
     var isEditingExisting = Boolean(draft.editingReceiptId);
+    var foodPriors = opts.foodPriors || getFoodPriors();
 
     var revertedReceipt = null;
     if (!isEditingExisting) {
+      var targetStoreKey = (foodPriors && typeof foodPriors.computeStoreKey === "function")
+        ? foodPriors.computeStoreKey(storeName)
+        : storeName.toLowerCase();
       for (var d = 0; d < workingReceipts.length; d++) {
         var existing = workingReceipts[d];
+        var existingStoreKey = existing
+          ? ((foodPriors && typeof foodPriors.computeStoreKey === "function")
+              ? foodPriors.computeStoreKey(existing.storeName)
+              : String(existing.storeName || "").toLowerCase())
+          : "";
         if (
           existing &&
-          String(existing.storeName) === storeName &&
+          existingStoreKey === targetStoreKey &&
           String(existing.purchaseDate) === purchaseDate
         ) {
           return {
@@ -415,16 +512,32 @@
       workingReceipts = reverted.nextState.receipts;
     }
 
+    var aliasMap = (foodPriors && typeof foodPriors.buildAliasMapFromReceipts === "function")
+      ? foodPriors.buildAliasMapFromReceipts(workingReceipts, workingItems)
+      : null;
+
     var addedItemIds = [];
     var prevItemMap = {};
+    var committedReceiptItems = [];
 
     for (var i = 0; i < validItems.length; i++) {
       var n = validItems[i];
       var found = null;
-      for (var j = 0; j < workingItems.length; j++) {
-        if ((n.id && workingItems[j].id === n.id) || workingItems[j].name === n.name) {
-          found = workingItems[j];
-          break;
+      if (!n.skipAutoMatch) {
+        if (foodPriors && typeof foodPriors.findMatchingInventoryItem === "function") {
+          var matchRes = foodPriors.findMatchingInventoryItem(n, workingItems, {
+            storeName: storeName,
+            aliasMap: aliasMap,
+            explicitUserSelection: Boolean(n.userMatched)
+          });
+          found = matchRes && matchRes.matchedItem ? matchRes.matchedItem : null;
+        } else {
+          for (var j = 0; j < workingItems.length; j++) {
+            if ((n.id && workingItems[j].id === n.id) || workingItems[j].name === n.name) {
+              found = workingItems[j];
+              break;
+            }
+          }
         }
       }
 
@@ -432,7 +545,12 @@
         ? model.normalizePackageSize(n.quantity, n.sizeValue, n.sizeUnit)
         : { quantity: n.quantity || 1, sizeValue: n.sizeValue, sizeUnit: n.sizeUnit, group: null, unitAmount: null, totalAmount: null };
 
+      var resolvedItemId = "";
+      var resolvedDisplayName = n.name;
+
       if (found) {
+        resolvedItemId = found.id;
+        resolvedDisplayName = found.name;
         if (!prevItemMap[found.id]) {
           prevItemMap[found.id] = deepClone(found);
         }
@@ -492,6 +610,8 @@
         found.dismissed = false;
       } else {
         var newId = n.id || ("custom_" + nowMs + "_" + i);
+        resolvedItemId = newId;
+        resolvedDisplayName = n.name;
         addedItemIds.push(newId);
         var thumbKey = (storeLib && typeof storeLib.inferThumbKey === "function")
           ? storeLib.inferThumbKey(n.name)
@@ -535,6 +655,19 @@
           dismissed: false
         });
       }
+
+      committedReceiptItems.push({
+        id: resolvedItemId,
+        name: resolvedDisplayName,
+        rawName: n.rawName || n.name,
+        price: n.price,
+        quantity: pkg.quantity,
+        sizeValue: pkg.sizeValue,
+        sizeUnit: pkg.sizeUnit,
+        categoryCode: n.categoryCode || (found ? found.categoryCode : null) || null,
+        cycleDays: n.cycleDays,
+        cycleDaysManual: Boolean(n.cycleDaysManual)
+      });
     }
 
     var preservedImagePath = (typeof draft.imagePath === "string" && draft.imagePath.trim())
@@ -549,19 +682,7 @@
       imagePath: preservedImagePath,
       addedItemIds: addedItemIds,
       prevItemMap: prevItemMap,
-      items: validItems.map(function (it) {
-        return {
-          id: it.id,
-          name: it.name,
-          price: it.price,
-          quantity: it.quantity,
-          sizeValue: it.sizeValue,
-          sizeUnit: it.sizeUnit,
-          categoryCode: it.categoryCode || null,
-          cycleDays: it.cycleDays,
-          cycleDaysManual: Boolean(it.cycleDaysManual)
-        };
-      })
+      items: committedReceiptItems
     };
     workingReceipts.unshift(newReceipt);
 

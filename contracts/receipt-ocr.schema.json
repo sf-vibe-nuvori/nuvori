@@ -21,7 +21,17 @@
         "type": "object",
         "required": ["name", "price", "cycleDays"],
         "properties": {
-          "name": { "type": "string", "description": "품목명 (한국어로 읽기 쉽게 정규화)" },
+          "name": { "type": "string", "description": "인벤토리 표시용 품목명 (기초·신선 식재료는 짧은 정규화명, 가공식품·반찬은 용량/POS 코드를 뺀 제품명)" },
+          "rawName": {
+            "type": ["string", "null"],
+            "default": null,
+            "description": "영수증에 실제 인쇄된 원문 품목명 (별칭 캐시 및 영수증 근거 기록용)"
+          },
+          "matchedItemId": {
+            "type": ["string", "null"],
+            "default": null,
+            "description": "기존 인벤토리 품목 중 동일 식재료/제품으로 검증 매칭된 ID (Hard Veto 통과 시)"
+          },
           "price": { "type": "number", "minimum": 0, "description": "최종 금액 (USD, 원화는 1350으로 나눈 환산값)" },
           "quantity": { "type": "integer", "minimum": 1, "default": 1, "description": "구매 수량(팩/개수, 기본 1)" },
           "sizeValue": {
@@ -71,7 +81,20 @@
         "type": "array",
         "maxItems": 100,
         "items": { "type": "string", "maxLength": 60 },
-        "description": "기존 인벤토리 품목명 (환각 이름 통일용 힌트)"
+        "description": "기존 인벤토리 품목명 (하위호환)"
+      },
+      "existingItems": {
+        "type": "array",
+        "maxItems": 100,
+        "items": {
+          "type": "object",
+          "properties": {
+            "id": { "type": "string", "maxLength": 80 },
+            "name": { "type": "string", "maxLength": 60 },
+            "categoryCode": { "type": ["string", "null"], "maxLength": 48 }
+          }
+        },
+        "description": "기존 인벤토리 품목 요약(id, name, categoryCode) — 동일 품목 매칭 + Hard Veto 검증용"
       },
       "todayIso": {
         "type": "string",

@@ -29,6 +29,7 @@
       imageBase64: input.imageBase64,
       mimeType: input.mimeType || "image/jpeg",
       existingNames: input.existingNames || [],
+      existingItems: Array.isArray(input.existingItems) ? input.existingItems : [],
       todayIso: input.todayIso || ""
     });
   }

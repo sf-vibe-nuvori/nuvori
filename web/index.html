@@ -413,6 +413,59 @@
       font-size: 16px;
       padding: 7px 8px;
     }
+    .review-item-card {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      background: var(--background);
+      border: 1px solid var(--border);
+      padding: 8px;
+      border-radius: var(--radius-sm);
+    }
+    .review-item-card .review-item-row {
+      border: none;
+      padding: 0;
+      background: transparent;
+    }
+    .review-item-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 6px 10px;
+      padding-top: 6px;
+      border-top: 1px dashed var(--border);
+      font-size: var(--font-small);
+      color: var(--muted-foreground);
+    }
+    .review-raw-label {
+      font-size: var(--font-small);
+      color: var(--muted-foreground);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      max-width: 100%;
+    }
+    .review-merge-select {
+      font-size: 16px;
+      padding: 4px 8px;
+      border-radius: var(--radius-xs);
+      border: 1px solid var(--border);
+      background: var(--secondary-soft);
+      color: var(--foreground);
+      max-width: 100%;
+      font-family: inherit;
+    }
+    .review-merge-select.is-matched {
+      border-color: var(--primary);
+      background: var(--tint-primary-soft);
+      color: var(--primary-strong);
+      font-weight: 600;
+    }
+    .review-merge-select.is-suggested {
+      border-color: var(--border-strong);
+      background: var(--card);
+    }
 
     .item-list { display: flex; flex-direction: column; gap: 10px; }
     .item-card {
@@ -2151,7 +2204,7 @@
             Boolean(r.prevItemMap && r.prevItemMap[item.id]);
           if (!hit && Array.isArray(r.items)) {
             for (var j = 0; j < r.items.length; j++) {
-              if (r.items[j] && r.items[j].name === item.name) {
+              if (r.items[j] && ((r.items[j].id && r.items[j].id === item.id) || r.items[j].name === item.name)) {
                 hit = true;
                 break;
               }
@@ -2426,6 +2479,9 @@
                     " (영수증 총 $" + totalSum.toFixed(2) + ")"
                 )
               );
+              if (line.rawName && line.rawName !== line.name) {
+                info.appendChild(el("div", "sub", "영수증 표기: " + line.rawName));
+              }
             } else {
               info.appendChild(el("div", "item-days", (r.items || []).length + "개 품목 · 총 $" + totalSum.toFixed(2)));
             }
@@ -2550,8 +2606,9 @@
           var line = findReceiptLineForItem(target, item);
           if (line) {
             var badge = window.NuvoriModel.formatPackageBadge(line);
+            var rawSuffix = (line.rawName && line.rawName !== line.name) ? (" (" + line.rawName + ")") : "";
             card.appendChild(
-              el("div", "receipt-hover-meta", line.name + (badge ? (" " + badge) : "") + " · $" + Number(line.price || 0).toFixed(2))
+              el("div", "receipt-hover-meta", line.name + rawSuffix + (badge ? (" " + badge) : "") + " · $" + Number(line.price || 0).toFixed(2))
             );
           }
 
@@ -2804,7 +2861,11 @@
       // 영수증 스테이징 · 확정 · 되돌리기 (packages/receipt-service 위임)
       // ====================================================================
       function openReceiptReviewEditor(draftReceipt) {
-        state.pendingReceipt = window.NuvoriReceiptService.createDraftFromOcr(draftReceipt, getTodayIso());
+        state.pendingReceipt = window.NuvoriReceiptService.createDraftFromOcr(
+          draftReceipt,
+          getTodayIso(),
+          { existingItems: state.items, receipts: state.receipts }
+        );
         state.activeTab = "inventory";
         state.subMode = "receipt";
         renderAll();
@@ -3026,7 +3087,83 @@
         for (var i = 0; i < pending.items.length; i++) {
           (function(idx) {
             var it = pending.items[idx];
+            var itemCard = el("div", "review-item-card");
             var row = el("div", "review-item-row");
+            var metaBar = el("div", "review-item-meta");
+
+            function renderMetaBar() {
+              metaBar.replaceChildren();
+              var showRaw = Boolean(it.rawName && it.rawName !== it.name);
+              var showMerge = !pending.editingReceiptId && state.items.length > 0 && Boolean(it.matchedItemId || it.suggestedMatchId);
+              if (!showRaw && !showMerge) {
+                metaBar.classList.add("hidden");
+                return;
+              }
+              metaBar.classList.remove("hidden");
+
+              if (showRaw) {
+                metaBar.appendChild(el("span", "review-raw-label", "영수증 원문: " + it.rawName));
+              }
+
+              if (showMerge) {
+                var mergeSel = document.createElement("select");
+                mergeSel.className = "review-merge-select " + (it.matchedItemId ? "is-matched" : "is-suggested");
+                mergeSel.setAttribute("aria-label", "기존 인벤토리 품목과 합치기 선택");
+
+                var newOpt = document.createElement("option");
+                newOpt.value = "";
+                newOpt.textContent = "✨ 새 품목으로 등록";
+                mergeSel.appendChild(newOpt);
+
+                var addedIds = {};
+                function addItemOption(invItem, suffix) {
+                  if (!invItem || !invItem.id || addedIds[invItem.id]) return;
+                  addedIds[invItem.id] = true;
+                  var o = document.createElement("option");
+                  o.value = invItem.id;
+                  o.textContent = "🔗 기존 '" + invItem.name + "'과 합치기" + (suffix || "");
+                  mergeSel.appendChild(o);
+                }
+
+                if (it.matchedItemId) {
+                  var matchedObj = state.items.find(function(x) { return x && x.id === it.matchedItemId; });
+                  if (matchedObj) addItemOption(matchedObj, it.userMatched ? "" : " (자동)");
+                }
+                if (it.suggestedMatchId) {
+                  var sugObj = state.items.find(function(x) { return x && x.id === it.suggestedMatchId; });
+                  if (sugObj) addItemOption(sugObj, " (추천)");
+                }
+                for (var ei = 0; ei < state.items.length; ei++) {
+                  addItemOption(state.items[ei], "");
+                }
+
+                mergeSel.value = it.matchedItemId || "";
+                mergeSel.addEventListener("change", function() {
+                  var chosenId = mergeSel.value;
+                  if (!chosenId) {
+                    it.id = "";
+                    it.matchedItemId = null;
+                    it.matchedItemName = null;
+                    it.matchType = "none";
+                    it.userMatched = false;
+                    it.skipAutoMatch = true;
+                    mergeSel.className = "review-merge-select is-suggested";
+                  } else {
+                    var target = state.items.find(function(x) { return x && x.id === chosenId; });
+                    if (target) {
+                      it.id = target.id;
+                      it.matchedItemId = target.id;
+                      it.matchedItemName = target.name;
+                      it.matchType = "user_selected";
+                      it.userMatched = true;
+                      it.skipAutoMatch = false;
+                      mergeSel.className = "review-merge-select is-matched";
+                    }
+                  }
+                });
+                metaBar.appendChild(mergeSel);
+              }
+            }
 
             var nameIn = document.createElement("input");
             nameIn.type = "text";
@@ -3117,6 +3254,36 @@
                   cycleIn.title = "기준 1유닛당 소비주기(일) · " + livePrior.categoryLabelKo + " 기본 " + livePrior.baseCycleDays + "일 (개봉 상한 " + livePrior.openedShelfLifeDays + "일)";
                 }
               }
+              if (!pending.editingReceiptId && !it.userMatched && !it.skipAutoMatch && window.NuvoriFoodPriors && typeof window.NuvoriFoodPriors.findMatchingInventoryItem === "function") {
+                var liveMatch = window.NuvoriFoodPriors.findMatchingInventoryItem(
+                  { name: it.name, rawName: it.rawName, categoryCode: it.categoryCode },
+                  state.items,
+                  { storeName: pending.storeName, receipts: state.receipts }
+                );
+                if (liveMatch && liveMatch.matchedItem) {
+                  it.id = liveMatch.matchedItem.id;
+                  it.matchedItemId = liveMatch.matchedItem.id;
+                  it.matchedItemName = liveMatch.matchedItem.name;
+                  it.matchType = liveMatch.matchType;
+                  it.suggestedMatchId = null;
+                  it.suggestedMatchName = null;
+                } else if (liveMatch && liveMatch.suggestedItem) {
+                  it.id = "";
+                  it.matchedItemId = null;
+                  it.matchedItemName = null;
+                  it.matchType = "suggested";
+                  it.suggestedMatchId = liveMatch.suggestedItem.id;
+                  it.suggestedMatchName = liveMatch.suggestedItem.name;
+                } else {
+                  it.id = "";
+                  it.matchedItemId = null;
+                  it.matchedItemName = null;
+                  it.matchType = "none";
+                  it.suggestedMatchId = null;
+                  it.suggestedMatchName = null;
+                }
+              }
+              renderMetaBar();
             });
             row.appendChild(cycleIn);
 
@@ -3129,7 +3296,10 @@
             });
             row.appendChild(delBtn);
 
-            rowsWrap.appendChild(row);
+            itemCard.appendChild(row);
+            renderMetaBar();
+            itemCard.appendChild(metaBar);
+            rowsWrap.appendChild(itemCard);
           })(i);
         }
         box.appendChild(rowsWrap);
@@ -3374,7 +3544,8 @@
             var info = el("div", "item-info");
             var itemSummary = (r.items || []).map(function(it) {
               var badge = window.NuvoriModel.formatPackageBadge(it);
-              return it.name + (badge ? (" " + badge) : "") + "($" + Number(it.price || 0).toFixed(2) + ")";
+              var label = (it.rawName && it.rawName !== it.name) ? (it.name + " [" + it.rawName + "]") : it.name;
+              return label + (badge ? (" " + badge) : "") + "($" + Number(it.price || 0).toFixed(2) + ")";
             }).join(", ");
             var sum = (r.items || []).reduce(function(acc, it) {
               return acc + Number(it.price || 0);
@@ -4763,6 +4934,12 @@
         renderAll();
       }
 
+      function getExistingItemsForOcr() {
+        return state.items.map(function(it) {
+          return { id: it.id, name: it.name, categoryCode: it.categoryCode || null };
+        });
+      }
+
       function requestReceiptOcr(base64Jpeg) {
         setUploadStatus(
           "⏳ 영수증 AI 분석 중...",
@@ -4773,6 +4950,8 @@
           imageBase64: base64Jpeg,
           mimeType: "image/jpeg",
           existingNames: existingNames,
+          existingItems: getExistingItemsForOcr(),
+          receipts: state.receipts,
           todayIso: getTodayIso(),
           apiClient: window.NuvoriAPI
         }).then(applyReceiptParseResult);
@@ -4793,6 +4972,8 @@
         var existingNames = state.items.map(function(it) { return it.name; });
         window.NuvoriReceiptService.parseReceiptFile(file, {
           existingNames: existingNames,
+          existingItems: getExistingItemsForOcr(),
+          receipts: state.receipts,
           todayIso: getTodayIso(),
           apiClient: window.NuvoriAPI
         }).then(applyReceiptParseResult);

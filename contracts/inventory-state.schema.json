@@ -83,6 +83,11 @@
                 "name": {
                   "type": "string"
                 },
+                "rawName": {
+                  "type": ["string", "null"],
+                  "default": null,
+                  "description": "영수증에 인쇄된 원문 품목명 (별칭 캐시 및 근거 이력용)"
+                },
                 "price": {
                   "type": "number",
                   "minimum": 0

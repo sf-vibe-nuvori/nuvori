@@ -348,6 +348,7 @@
       cleanedItems.push({
         id: (typeof it.id === "string") ? it.id : "",
         name: it.name.trim(),
+        rawName: (typeof it.rawName === "string" && it.rawName.trim()) ? it.rawName.trim() : null,
         price: (isFinite(p) && p >= 0) ? p : 0,
         quantity: pkg.quantity,
         sizeValue: pkg.sizeValue,
@@ -716,6 +717,12 @@
           }, idx, refOffset, refToday);
         }).filter(Boolean);
 
+        var itemNameById = {};
+        for (var mi = 0; mi < mappedItems.length; mi++) {
+          if (mappedItems[mi].id) itemNameById[mappedItems[mi].id] = mappedItems[mi].name;
+          if (mappedItems[mi].remoteId) itemNameById[mappedItems[mi].remoteId] = mappedItems[mi].name;
+        }
+
         var mappedReceipts = (rcptsRes.data || []).map(function (row, idx) {
           var undo = (row.undo_snapshot && typeof row.undo_snapshot === "object") ? row.undo_snapshot : {};
           var storeObj = row.stores || {};
@@ -731,15 +738,19 @@
             addedItemIds: Array.isArray(undo.addedItemIds) ? undo.addedItemIds : [],
             prevItemMap: (undo.prevItemMap && typeof undo.prevItemMap === "object") ? undo.prevItemMap : {},
             items: sortedLines.map(function (line) {
+              var rawLineName = line.raw_name || "";
+              var linkedName = (line.client_item_key && itemNameById[line.client_item_key]) || "";
+              var canonicalName = linkedName || rawLineName;
               return {
                 id: line.client_item_key || "",
-                name: line.raw_name || "",
+                name: canonicalName,
+                rawName: rawLineName || canonicalName || null,
                 price: Number(line.total_price) || 0,
                 quantity: Number(line.quantity) || 1,
                 sizeValue: line.size_value !== null && line.size_value !== undefined ? Number(line.size_value) : null,
                 sizeUnit: line.size_unit || null,
                 categoryCode: sanitizeCategoryCode(line.category_code),
-                cycleDays: Number(line.cycle_days) || inferCycleDays(line.raw_name)
+                cycleDays: Number(line.cycle_days) || inferCycleDays(canonicalName)
               };
             })
           }, idx, refOffset, refToday);
@@ -1048,7 +1059,7 @@
                           receipt_id: receiptUuid,
                           ingredient_id: ingId,
                           client_item_key: line.id || null,
-                          raw_name: String(line.name || "").slice(0, 200),
+                          raw_name: String(line.rawName || line.name || "").slice(0, 200),
                           quantity: qty,
                           unit: line.sizeUnit || "ea",
                           size_value: clampNumeric(line.sizeValue, 9999999, 3),

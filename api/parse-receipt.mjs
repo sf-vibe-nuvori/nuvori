@@ -64,15 +64,39 @@ function sanitizeExistingNames(list) {
   return out;
 }
 
-export function normalizeParsedPayload(parsed, fallbackDate) {
+function sanitizeExistingItems(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  const seen = new Set();
+  for (let i = 0; i < list.length && out.length < 100; i++) {
+    const it = list[i];
+    if (!it || typeof it !== "object") continue;
+    const id = typeof it.id === "string" ? it.id.replace(/[\r\n\t<>"\s]/g, "").slice(0, 80) : "";
+    const name = typeof it.name === "string" ? it.name.replace(/[\r\n\t<>"]/g, " ").trim().slice(0, 60) : "";
+    if (!id || !name || seen.has(id)) continue;
+    seen.add(id);
+    const rawCat = typeof it.categoryCode === "string" ? it.categoryCode.trim().toLowerCase() : "";
+    const categoryCode = ALLOWED_CATEGORY_CODES.has(rawCat) ? rawCat : null;
+    out.push({ id, name, categoryCode });
+  }
+  return out;
+}
+
+export function normalizeParsedPayload(parsed, fallbackDate, existingItems = []) {
   const isValid = Boolean(parsed && parsed.isValidGroceryReceipt !== false);
   const rawItems = Array.isArray(parsed && parsed.items) ? parsed.items : [];
+  const safeExisting = sanitizeExistingItems(existingItems);
+  const existingById = new Map(safeExisting.map((x) => [x.id, x]));
+
   const items = isValid
     ? rawItems
         .map((it) => {
           if (!it || typeof it !== "object") return null;
-          const name = typeof it.name === "string" ? it.name.trim().slice(0, 120) : "";
+          const rawNameStr = typeof it.rawName === "string" ? it.rawName.trim().slice(0, 160) : "";
+          const rawDisplay = typeof it.name === "string" ? it.name.trim().slice(0, 120) : "";
+          const name = foodPriors.cleanDisplayName(rawDisplay || rawNameStr).slice(0, 120);
           if (!name) return null;
+          const rawName = (rawNameStr || rawDisplay).slice(0, 160);
           const priceNum = Number(it.price);
           const qtyNum = Number(it.quantity);
           const cycleNum = Number(it.cycleDays);
@@ -95,6 +119,25 @@ export function normalizeParsedPayload(parsed, fallbackDate) {
             rawCycleDays: Number.isFinite(cycleNum) && cycleNum >= 1 ? Math.round(cycleNum) : null
           });
 
+          // LLM의 matchedItemId 검증: allow-list + Category Hard Veto + Variant Modifier Hard Veto
+          let verifiedMatchedId = null;
+          const candMatchId = typeof it.matchedItemId === "string" ? it.matchedItemId.trim() : "";
+          if (candMatchId && existingById.has(candMatchId)) {
+            const target = existingById.get(candMatchId);
+            const targetCat = foodPriors.resolveFoodPrior({
+              name: target.name,
+              categoryCode: target.categoryCode
+            }).categoryCode;
+            const catConflict =
+              prior.categoryCode !== "other_grocery" &&
+              targetCat !== "other_grocery" &&
+              prior.categoryCode !== targetCat;
+            const variantConflict = foodPriors.hasVariantConflict(name, target.name);
+            if (!catConflict && !variantConflict) {
+              verifiedMatchedId = target.id;
+            }
+          }
+
           // OCR 환각 방어: 중량(예: 200g, 300g)이나 상품코드가 quantity로 오인식된 경우(20 초과) 1로 안전 보정
           const safeQuantity =
             Number.isFinite(qtyNum) && qtyNum >= 1 && qtyNum <= 20
@@ -103,6 +146,8 @@ export function normalizeParsedPayload(parsed, fallbackDate) {
 
           return {
             name,
+            rawName,
+            matchedItemId: verifiedMatchedId,
             price: Number.isFinite(priceNum) && priceNum >= 0 ? Math.round(priceNum * 100) / 100 : 0,
             quantity: safeQuantity,
             sizeValue: validSizeValue,
@@ -150,6 +195,7 @@ export default async (req) => {
       imageBase64,
       mimeType = "image/jpeg",
       existingNames = [],
+      existingItems = [],
       todayIso = ""
     } = body || {};
 
@@ -178,6 +224,10 @@ export default async (req) => {
 
     const safeMimeType = ALLOWED_MIME_TYPES.has(mimeType) ? mimeType : "image/jpeg";
     const safeExistingNames = sanitizeExistingNames(existingNames);
+    const safeExistingItems = sanitizeExistingItems(existingItems);
+    const existingContextText = safeExistingItems.length > 0
+      ? safeExistingItems.map((x) => `[id=${x.id}] ${x.name}${x.categoryCode ? ("(" + x.categoryCode + ")") : ""}`).join(", ")
+      : safeExistingNames.join(", ");
     const safeTodayIso = typeof todayIso === "string" && ISO_DATE_RE.test(todayIso.trim())
       ? todayIso.trim()
       : new Date().toISOString().slice(0, 10);
@@ -189,9 +239,15 @@ export default async (req) => {
       "3. storeName: 영수증에 실제로 인쇄된 상점/마트 이름 (예: Trader Joe's, H-Mart, Costco, Whole Foods, 이마트 등)\n" +
       "4. purchaseDate: 영수증에 인쇄된 구매일자 YYYY-MM-DD 형식 (식별 불가 시 '" + safeTodayIso + "'. 월/일만 있고 연도가 생략된 경우 반드시 기준일 '" + safeTodayIso + "'의 연도를 사용하고, 기준일보다 미래 날짜는 반환하지 마세요)\n" +
       "5. items: 영수증에 **실제로 적혀 있는 식료품/식재료/음료 행만** 빠짐없이 정확히 추출하세요.\n" +
-      "   - 주의 1 (환각 금지): 영수증에 적혀 있지 않은 품목을 절대 추측해서 넣지 마세요. 기존 품목 목록(" + safeExistingNames.join(", ") + ")과 실제로 같은 식품일 때만 이름을 맞추고, 다른 식품이면 영수증에 적힌 실제 품목명을 한국어로 읽기 쉽게 적어주세요.\n" +
+      "   - 주의 1 (환각 금지): 영수증에 적혀 있지 않은 품목을 절대 추측해서 넣지 마세요.\n" +
       "   - 주의 2 (수량/중량 행 병합): '2 @ $1.99' 또는 '1.45 lb @ $2.99/lb' 같은 단가 보조 행은 별도 품목으로 분리하지 말고 해당 품목의 최종 결제 금액(price) 하나로 합치세요.\n" +
       "   - 주의 3 (비식품 제외): 쇼핑백/봉투값(BAG FEE), 공병보증금(CRV/DEPOSIT), 세금(TAX), 소계(SUBTOTAL), 합계(TOTAL), 할인(DISCOUNT/SAVINGS), 카드결제 내역은 절대 포함하지 마세요.\n" +
+      "   - rawName: 영수증에 실제로 인쇄된 원문 품목 표기(축약어·브랜드·용량 그대로 보존, 예: 'KS ORG WHOLE MLK 64OZ', '대림선 꼬들무 250G').\n" +
+      "   - name (하이브리드 정규화 규칙 — 인벤토리 표시용 한국어 이름):\n" +
+      "     * 기초·신선 식재료(우유, 계란, 시금치, 양파, 감자, 두부, 삼겹살, 연어, 대파, 양배추, 사과, 바나나 등): 마트명·브랜드·용량 찌꺼기를 뺀 짧은 표준 식재료명 사용 (예: 'KS ORG WHOLE MLK 64OZ' → '우유', '풀무원 국산콩 두부 300g' → '두부'). 단, 종류·맛이 명확히 다른 변형(초코우유, 유당프리 우유, 오트밀크, 두유, 그릭요거트, 목살 vs 삼겹살)은 구분을 유지하세요.\n" +
+      "     * 브랜드·맛이 정체성인 가공식품·반찬(신라면, 짜파게티, 비비고 왕교자, 대림 선 꼬들무, 동원 참치, 스팸 등): 브랜드·제품명은 유지하되 끝의 용량·개수·POS 코드('250g', '5봉지', '12oz', 'F')는 name에서 빼고 sizeValue/sizeUnit/quantity에 넣으세요.\n" +
+      "   - matchedItemId: 아래 기존 인벤토리 품목 목록 중 **실제로 같은 식재료/제품**이면 해당 [id=...] 값을 넣으세요. 종류·맛·품종이 다르면(예: 초코우유≠우유, 배추김치≠총각김치, 신라면≠진라면) 반드시 null로 두세요.\n" +
+      "     기존 인벤토리 목록: " + (existingContextText || "(없음)") + "\n" +
       "   - price: 해당 품목의 최종 금액(숫자, 원화 영수증이면 1350으로 나눈 달러 환산 소수점 둘째자리 값).\n" +
       "   - quantity: 영수증에서 실제로 결제한 팩/개수(1~20 사이의 정수, 대부분 1). 예: '2 @ $3.99'면 quantity=2, '1.45 lb' 무게 판매 단일 품목이면 quantity=1. 품목명에 적힌 중량(예: 200g, 300g, 500ml)이나 1팩 내부 입수(예: 12구, 5입)는 절대 quantity가 아니라 sizeValue/sizeUnit에 넣으세요.\n" +
       "   - sizeValue: 영수증에 명시된 1개당 용량/중량 숫자(예: '16 oz'→16, '1.89L'→1.89, '1.45 lb'→1.45, '12ct'→12). 영수증에 용량/무게 표기가 전혀 없으면 null.\n" +
@@ -238,6 +294,8 @@ export default async (req) => {
                     type: "OBJECT",
                     properties: {
                       name: { type: "STRING" },
+                      rawName: { type: "STRING", nullable: true },
+                      matchedItemId: { type: "STRING", nullable: true },
                       price: { type: "NUMBER" },
                       quantity: { type: "INTEGER" },
                       sizeValue: { type: "NUMBER", nullable: true },
@@ -267,7 +325,7 @@ export default async (req) => {
         const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || "{}";
         try {
           const parsedJson = JSON.parse(rawText);
-          const normalized = normalizeParsedPayload(parsedJson, safeTodayIso);
+          const normalized = normalizeParsedPayload(parsedJson, safeTodayIso, safeExistingItems);
           return new Response(JSON.stringify(normalized), {
             status: 200,
             headers: JSON_HEADERS

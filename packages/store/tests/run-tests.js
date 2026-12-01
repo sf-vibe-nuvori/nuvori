@@ -592,6 +592,51 @@ async function runAll() {
   fp.resetToBuiltinPriors();
   console.log("  -> OK\n");
 
+  // 7) 영수증 rawName 보존 + Supabase 라운드트립 (정규화 name ↔ 원문 raw_name 무손실 매핑)
+  console.log("LocalStorage & SupabaseAdapter — receipt item rawName 보존 및 별칭 라운드트립");
+  var sbAlias = makeMockSupabase({ schemaMissing: false });
+  var memAlias = makeMemoryStorage();
+  var storeAlias = storeLib.createStore({
+    storage: memAlias,
+    getSupabaseClient: function () { return sbAlias; },
+    getSession: function () { return cleanSession; }
+  });
+  await storeAlias.onSessionChange(cleanSession, 0, "2026-11-30");
+  var saveAlias = await storeAlias.saveSync({
+    items: [{
+      id: "milk_1", name: "우유", price: 5.99, lastStore: "Costco",
+      lastPurchaseDate: "2026-11-30", quantity: 1, sizeValue: 1.89, sizeUnit: "l",
+      categoryCode: "milk_fresh_dairy", cycleDays: 8, storageLocation: "fridge", boughtDay: 0
+    }],
+    receipts: [{
+      id: "rcpt_alias", storeName: "Costco", purchaseDate: "2026-11-30",
+      addedItemIds: ["milk_1"], prevItemMap: {},
+      items: [{
+        id: "milk_1", name: "우유", rawName: "KS ORG WHOLE MLK 64OZ",
+        price: 5.99, quantity: 1, sizeValue: 1.89, sizeUnit: "l",
+        categoryCode: "milk_fresh_dairy", cycleDays: 8
+      }]
+    }]
+  }, { subMode: "inventory", recipeMode: "list", dayOffset: 0 }, "2026-11-30");
+  assert(saveAlias.ok === true, "별칭 포함 영수증 저장 성공");
+  assert(sbAlias._db.receipt_items[0].raw_name === "KS ORG WHOLE MLK 64OZ",
+    "Supabase receipt_items.raw_name에 원문 저장");
+  assert(sbAlias._db.ingredients[0].name === "우유",
+    "Supabase ingredients 마스터에는 정규화 이름('우유') 저장");
+
+  // 새 기기에서 로그인 로드 시 canonical name('우유')과 rawName('KS ORG WHOLE MLK 64OZ') 모두 복원
+  var storeAliasDevice2 = storeLib.createStore({
+    storage: makeMemoryStorage(),
+    getSupabaseClient: function () { return sbAlias; },
+    getSession: function () { return cleanSession; }
+  });
+  var reloadAlias = await storeAliasDevice2.onSessionChange(cleanSession, 0, "2026-11-30");
+  assert(reloadAlias.mode === "supabase" && reloadAlias.state.receipts.length === 1, "새 기기 영수증 로드 성공");
+  var loadedLine = reloadAlias.state.receipts[0].items[0];
+  assert(loadedLine.name === "우유" && loadedLine.rawName === "KS ORG WHOLE MLK 64OZ" && loadedLine.id === "milk_1",
+    "새 기기 로드 시 정규화 name('우유') + 원문 rawName('KS ORG WHOLE MLK 64OZ') 모두 무손실 복원");
+  console.log("  -> OK\n");
+
   console.log("========================================");
   console.log("총 " + (passed + failed) + " assertions — 통과 " + passed + ", 실패 " + failed);
   if (failed > 0) process.exit(1);

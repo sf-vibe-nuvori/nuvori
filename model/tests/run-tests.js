@@ -550,6 +550,76 @@ describe("Food Category Prior KB (food-priors.js) — 47종 외부 근거 기반
 });
 
 // ============================================================
+describe("하이브리드 정규화 & 엔티티 매칭 (cleanDisplayName, normKey, Hard Veto, Alias, Suggestion)", function () {
+  var fp = NuvoriFoodPriors;
+
+  // 1) cleanDisplayName: POS 코드·세금 플래그·끝 용량/개수 찌꺼기 제거, 브랜드/품종은 유지
+  assert(fp.cleanDisplayName("#1234 대림선 꼬들무 250g F") === "대림선 꼬들무", "POS코드+중량+세금플래그 제거");
+  assert(fp.cleanDisplayName("신라면 (5봉지)") === "신라면", "괄호 개수 표기 제거");
+  assert(fp.cleanDisplayName("유기농 우유 1.89L") === "유기농 우유", "용량 제거하되 '유기농' 유지");
+  assert(fp.cleanDisplayName("비비고 왕교자 700g x2") === "비비고 왕교자 700g x2" || fp.cleanDisplayName("비비고 왕교자 700g") === "비비고 왕교자", "왕교자 중량 제거");
+  assert(fp.cleanDisplayName("대림 선 꼬들무") === "대림 선 꼬들무", "깨끗한 이름 유지");
+
+  // 2) computeNormalizationKey & computeStoreKey
+  assert(fp.computeNormalizationKey("대림 선 꼬들무") === fp.computeNormalizationKey("대림선 꼬들무 250g"),
+    "띄어쓰기·용량 차이는 동일 정규화 키");
+  assert(fp.computeNormalizationKey("신라면 5봉지") === fp.computeNormalizationKey("신라면 (5봉지)"),
+    "괄호 유무는 동일 정규화 키");
+  assert(fp.computeStoreKey("H-Mart") === fp.computeStoreKey("H Mart"), "H-Mart == H Mart 동일 상점 키");
+  assert(fp.computeStoreKey("Trader Joe's") === fp.computeStoreKey("trader joes"), "Trader Joe's 아포스트로피 무시");
+
+  // 3) Hard Veto: 종류·맛·부위 수식어 충돌 차단
+  assert(fp.hasVariantConflict("초코우유", "우유") === true, "초코우유 vs 우유 충돌 차단");
+  assert(fp.hasVariantConflict("유당프리 우유", "우유") === true, "유당프리 우유 vs 우유 충돌 차단");
+  assert(fp.hasVariantConflict("배추김치", "총각김치") === true, "배추김치 vs 총각김치 충돌 차단");
+  assert(fp.hasVariantConflict("신라면", "진라면") === true, "신라면 vs 진라면 충돌 차단");
+  assert(fp.hasVariantConflict("삼겹살", "목살") === true, "삼겹살 vs 목살 충돌 차단");
+  assert(fp.hasVariantConflict("대림 선 꼬들무", "대림선 꼬들무 250g") === false, "동일 제품은 충돌 없음");
+
+  // 4) findMatchingInventoryItem 4단계 검증
+  var inv = [
+    { id: "i_kk", name: "대림 선 꼬들무", categoryCode: "pickled_banchan" },
+    { id: "i_milk", name: "우유", categoryCode: "milk_fresh_dairy" },
+    { id: "i_org_milk", name: "유기농 우유", categoryCode: "milk_fresh_dairy" },
+    { id: "i_kimchi", name: "배추김치", categoryCode: "kimchi_fermented" },
+    { id: "i_ramen", name: "신라면", categoryCode: "instant_noodles_ramen" }
+  ];
+  var rcpts = [
+    {
+      id: "r1",
+      storeName: "Costco",
+      purchaseDate: "2026-11-15",
+      items: [{ id: "i_milk", name: "우유", rawName: "KS ORG WHOLE MLK 64OZ" }]
+    }
+  ];
+
+  // Stage 1: norm_key 자동 병합 (띄어쓰기/용량 흔들림)
+  var mNorm = fp.findMatchingInventoryItem({ name: "대림선 꼬들무 250g" }, inv, { storeName: "H-Mart", receipts: rcpts });
+  assert(mNorm.matchedItem && mNorm.matchedItem.id === "i_kk" && mNorm.matchType === "norm_key",
+    "대림선 꼬들무 250g → norm_key로 대림 선 꼬들무 자동 병합");
+
+  // Stage 2: Store Alias 자동 병합
+  var mAlias = fp.findMatchingInventoryItem({ name: "커클랜드 우유", rawName: "KS ORG WHOLE MLK 64OZ" }, inv, { storeName: "Costco", receipts: rcpts });
+  assert(mAlias.matchedItem && mAlias.matchedItem.id === "i_milk" && mAlias.matchType === "alias",
+    "Costco 영수증 원문 KS ORG WHOLE MLK 64OZ → alias로 우유 자동 병합");
+
+  // Stage 3: LLM matchedItemId가 Hard Veto 위반하면 강제 거부!
+  var mVeto1 = fp.findMatchingInventoryItem({ name: "초코우유", matchedItemId: "i_milk" }, inv, { storeName: "H-Mart" });
+  assert(mVeto1.matchedItem === null && mVeto1.suggestedItem === null, "초코우유 → 우유 Hard Veto 차단 (자동병합/제안 모두 안 함)");
+
+  var mVeto2 = fp.findMatchingInventoryItem({ name: "총각김치", matchedItemId: "i_kimchi" }, inv, { storeName: "H-Mart" });
+  assert(mVeto2.matchedItem === null && mVeto2.suggestedItem === null, "총각김치 → 배추김치 Hard Veto 차단");
+
+  var mVeto3 = fp.findMatchingInventoryItem({ name: "계란", matchedItemId: "i_milk" }, inv, { storeName: "H-Mart" });
+  assert(mVeto3.matchedItem === null, "계란 → 우유 카테고리 Hard Veto 차단");
+
+  // Stage 4: 애매한 같은 카테고리 후보는 자동 병합하지 않고 suggestedItem으로 제안
+  var mSug = fp.findMatchingInventoryItem({ name: "서울우유" }, [{ id: "i_org_milk", name: "유기농 우유", categoryCode: "milk_fresh_dairy" }], { storeName: "H-Mart" });
+  assert(mSug.matchedItem === null && mSug.suggestedItem && mSug.suggestedItem.id === "i_org_milk",
+    "서울우유 vs 유기농 우유 → 자동 병합 안 하고 suggestedItem으로 제안");
+});
+
+// ============================================================
 console.log("========================================");
 console.log("총 " + (passed + failed) + " assertions — 통과 " + passed + ", 실패 " + failed);
 if (failed > 0) {

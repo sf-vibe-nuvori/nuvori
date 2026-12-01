@@ -179,6 +179,85 @@ async function runAll() {
     });
     assert(cBigMilk2.nextState.items[0].cycleDays === 8,
       "1.89L를 14일 만에 재구매해도 1L당 소비속도 8일 유지 (got " + cBigMilk2.nextState.items[0].cycleDays + ")");
+
+    // 8) 하이브리드 정규화 & 중복 매칭: H-Mart vs H Mart 중복 영수증 차단, 띄어쓰기/용량 차이 자동 병합,
+    //    Hard Veto(초코우유≠우유), Store Alias 2회차 자동 병합, 애매 후보 제안, skipAutoMatch 분리 등록
+    var dHm1 = receiptService.createDraftFromOcr({
+      storeName: "H-Mart",
+      purchaseDate: "2026-11-10",
+      items: [
+        { name: "대림 선 꼬들무", rawName: "대림 선 꼬들무 250g", price: 3.99, quantity: 1, sizeValue: 250, sizeUnit: "g", categoryCode: "pickled_banchan" },
+        { name: "우유", rawName: "KS ORG WHOLE MLK 64OZ", price: 5.99, quantity: 1, sizeValue: 1, sizeUnit: "l", categoryCode: "milk_fresh_dairy" }
+      ]
+    }, "2026-11-30");
+    var cHm1 = receiptService.commitDraftToDomainState({ items: [], receipts: [] }, dHm1, {
+      model: model, storeLib: storeLib, todayIso: "2026-11-30", dayOffset: 0, nowMs: 6000
+    });
+    assert(cHm1.ok === true && cHm1.receipt.items[1].rawName === "KS ORG WHOLE MLK 64OZ",
+      "첫 영수증 rawName 보존");
+
+    // 8a) 상점명 표기 흔들림('H Mart' vs 'H-Mart') 중복 영수증 차단
+    var dupStore = receiptService.commitDraftToDomainState(cHm1.nextState, {
+      storeName: "H Mart",
+      purchaseDate: "2026-11-10",
+      items: [{ name: "우유", price: 5.99, quantity: 1 }]
+    }, { model: model, storeLib: storeLib, todayIso: "2026-11-30", dayOffset: 0, nowMs: 6050 });
+    assert(dupStore.ok === false && dupStore.errorCode === "DUPLICATE_RECEIPT",
+      "H-Mart vs H Mart 동일 날짜 중복 영수증 차단");
+
+    // 8b) 2회차 영수증: 띄어쓰기+용량 차이('대림선 꼬들무 250g') 자동 병합 + Store Alias('KS ORG WHOLE MLK 64OZ') 자동 병합 + 초코우유 Hard Veto 분리
+    var dHm2 = receiptService.createDraftFromOcr({
+      storeName: "H-Mart",
+      purchaseDate: "2026-11-24",
+      items: [
+        { name: "대림선 꼬들무 250g", rawName: "대림선 꼬들무 250g", price: 4.19, quantity: 1, sizeValue: 250, sizeUnit: "g" },
+        { name: "커클랜드 우유", rawName: "KS ORG WHOLE MLK 64OZ", price: 6.19, quantity: 1, sizeValue: 1, sizeUnit: "l" },
+        { name: "초코우유", rawName: "CHOCO MILK", matchedItemId: cHm1.nextState.items[0].id, price: 3.49, quantity: 1, sizeValue: 500, sizeUnit: "ml" },
+        { name: "서울우유", rawName: "SEOUL MILK 1L", price: 4.99, quantity: 1, sizeValue: 1, sizeUnit: "l" }
+      ]
+    }, "2026-11-30", { existingItems: cHm1.nextState.items, receipts: cHm1.nextState.receipts });
+
+    assert((dHm2.items[0].matchType === "alias" || dHm2.items[0].matchType === "norm_key") && dHm2.items[0].matchedItemName === "대림 선 꼬들무",
+      "초안 단계: 대림선 꼬들무 250g → 대림 선 꼬들무 자동 매칭 (got " + dHm2.items[0].matchType + ")");
+    // 영수증 이력이 없는 순수 기존 품목에 대해서도 norm_key 자동 매칭 확인
+    var dNormOnly = receiptService.createDraftFromOcr({
+      storeName: "Costco",
+      purchaseDate: "2026-11-24",
+      items: [{ name: "대림선 꼬들무 250g", price: 4.19, quantity: 1 }]
+    }, "2026-11-30", { existingItems: cHm1.nextState.items, receipts: [] });
+    assert(dNormOnly.items[0].matchType === "norm_key" && dNormOnly.items[0].matchedItemName === "대림 선 꼬들무",
+      "영수증 이력 없는 기존 품목도 norm_key로 자동 매칭");
+    assert(dHm2.items[1].matchType === "alias" && dHm2.items[1].matchedItemName === "우유",
+      "초안 단계: Store Alias로 KS ORG WHOLE MLK 64OZ → 우유 자동 매칭");
+    assert(dHm2.items[2].matchedItemId === null && dHm2.items[2].suggestedMatchId === null,
+      "초안 단계: 초코우유 → 우유 Hard Veto 차단");
+    assert(dHm2.items[3].matchedItemId === null && dHm2.items[3].suggestedMatchName === "우유",
+      "초안 단계: 서울우유 → 자동 병합 안 하고 기존 '우유' 추천(suggestedMatch)");
+
+    // 서울우유는 새 품목으로 두고 커밋
+    var cHm2 = receiptService.commitDraftToDomainState(cHm1.nextState, dHm2, {
+      model: model, storeLib: storeLib, todayIso: "2026-11-30", dayOffset: 0, nowMs: 6100
+    });
+    assert(cHm2.ok === true && cHm2.nextState.items.length === 4,
+      "병합 2건(꼬들무·우유) + 신규 2건(초코우유·서울우유) = 총 4품목 (got " + cHm2.nextState.items.length + ")");
+    var mergedKk = cHm2.nextState.items.find(function (x) { return x.name === "대림 선 꼬들무"; });
+    assert(mergedKk && model.countReceiptsForItem(mergedKk, cHm2.nextState.receipts) === 2,
+      "자동 병합된 대림 선 꼬들무 근거 영수증 2건(k=2) 누적");
+    var mergedMilk = cHm2.nextState.items.find(function (x) { return x.name === "우유"; });
+    assert(mergedMilk && model.countReceiptsForItem(mergedMilk, cHm2.nextState.receipts) === 2,
+      "Store Alias 병합된 우유 근거 영수증 2건(k=2) 누적");
+
+    // 8c) 사용자가 검수 창에서 '새 품목으로 등록'(skipAutoMatch=true)을 명시하면 norm_key여도 분리 등록
+    var dSkip = receiptService.createDraftFromOcr({
+      storeName: "H-Mart",
+      purchaseDate: "2026-11-29",
+      items: [{ name: "대림선 꼬들무", price: 3.99, quantity: 1, skipAutoMatch: true }]
+    }, "2026-11-30", { existingItems: cHm2.nextState.items, receipts: cHm2.nextState.receipts });
+    var cSkip = receiptService.commitDraftToDomainState(cHm2.nextState, dSkip, {
+      model: model, storeLib: storeLib, todayIso: "2026-11-30", dayOffset: 0, nowMs: 6200
+    });
+    assert(cSkip.ok === true && cSkip.nextState.items.length === 5,
+      "skipAutoMatch=true 지정 시 기존 꼬들무와 합치지 않고 별도 품목 생성");
   });
 
   // 6) 비동기 OCR 서비스 테스트

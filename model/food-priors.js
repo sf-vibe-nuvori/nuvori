@@ -1062,6 +1062,270 @@
     };
   }
 
+  // 기초·신선 식재료 카테고리 (브랜드보다 식재료 정체성이 우선 → 인벤토리에 짧은 정규화 이름 권장)
+  var BASIC_STAPLE_CATEGORIES = {
+    leafy_greens: true,
+    fresh_herbs: true,
+    sprouts_bean: true,
+    mushrooms: true,
+    soft_berries: true,
+    stone_tropical_fruit: true,
+    hard_fruit: true,
+    fruiting_veg: true,
+    cruciferous_stalk_veg: true,
+    root_allium_veg: true,
+    fresh_fish_seafood: true,
+    fresh_poultry_meat: true,
+    tofu_soy_curd: true,
+    milk_fresh_dairy: true,
+    eggs: true,
+    rice_grains: true,
+    cooking_oil: true
+  };
+
+  // Hard Veto 수식어: 두 품목 간 이 토큰 집합이 다르면 텍스트가 비슷해도 자동 병합 금지
+  var VARIANT_MODIFIERS = [
+    "초코", "딸기", "바나나", "커피", "바닐라", "블루베리", "망고", "복숭아", "그릭", "플레인",
+    "저지방", "무지방", "락토프리", "유당프리", "두유", "오트", "아몬드", "코코넛",
+    "배추", "총각", "알타리", "열무", "깍두기", "파김치", "갓김치", "백김치", "물김치", "동치미", "묵은지",
+    "매운", "순한", "안매운", "불닭", "짜장", "치즈", "김치만두", "고기만두", "물만두", "군만두", "왕교자",
+    "진라면", "신라면", "너구리", "짜파게티", "안성탕면", "비빔면", "삼양라면",
+    "삼겹살", "목살", "항정살", "앞다리", "등심", "안심", "차돌", "갈비", "닭가슴살", "닭다리", "다짐육",
+    "간장게장", "양념게장", "진간장", "국간장", "양조간장", "참기름", "들기름", "올리브", "아보카도", "카놀라",
+    "고추장", "된장", "쌈장", "청국장",
+    "chocolate", "strawberry", "vanilla", "banana", "skim", "lowfat", "oat", "almond", "soy", "spicy", "mild", "greek"
+  ];
+
+  function isBasicStapleCategory(categoryCode) {
+    return Boolean(typeof categoryCode === "string" && BASIC_STAPLE_CATEGORIES[categoryCode.trim().toLowerCase()]);
+  }
+
+  // 영수증/제품명에서 POS 코드·세금 플래그·끝의 용량/개수 찌꺼기만 안전하게 제거
+  function cleanDisplayName(rawName) {
+    var s = String(rawName || "").trim();
+    if (!s) return "";
+    var original = s;
+    // 앞쪽 POS 상품코드 (#12345 등) 제거
+    s = s.replace(/^#\d+\s+/, "");
+    // 뒤쪽 POS 세금/푸드스탬프 단일 문자 플래그 (예: " F", " T", " E") 제거
+    s = s.replace(/\s+[FTEft]$/, "");
+    // 끝의 괄호 용량/개수 표기 제거: (1.89L), (12구), (5봉지), (250g), (16 oz) 등
+    var sizeParenRe = /\s*\(\s*\d+(?:\.\d+)?\s*(?:g|kg|oz|lb|lbs|ml|l|fl\s*oz|gal|ct|pk|ea|pack|개|구|봉|봉지|팩|입|단|병|캔|통|묶음)\s*\)\s*$/i;
+    var sizeBareRe = /\s*(?:[×x*]\s*)?\d+(?:\.\d+)?\s*(?:g|kg|oz|lb|lbs|ml|l|fl\s*oz|gal|ct|pk|ea|pack|개|구|봉|봉지|팩|입|단|병|캔|통|묶음)\s*$/i;
+    var prev = "";
+    for (var pass = 0; pass < 3 && s !== prev; pass++) {
+      prev = s;
+      s = s.replace(sizeParenRe, "").trim();
+      s = s.replace(sizeBareRe, "").trim();
+    }
+    s = s.replace(/\s+/g, " ").trim();
+    return s || original;
+  }
+
+  // 결정론적 중복 비교 키: 용량·공백·괄호·특수문자 제거 + 소문자화
+  function computeNormalizationKey(name) {
+    var cleaned = cleanDisplayName(name);
+    if (!cleaned) return "";
+    return cleaned
+      .toLowerCase()
+      .replace(/[\s\-_/.,()[\]{}'"!@#$%^&*+=~`|\\:;<>?]+/g, "");
+  }
+
+  // 상점명 정규화 키 (H-Mart == H Mart == hmart)
+  function computeStoreKey(storeName) {
+    return String(storeName || "")
+      .trim()
+      .toLowerCase()
+      .replace(/[\s\-_.'",()]+/g, "");
+  }
+
+  function extractVariantModifiers(name) {
+    var s = String(name || "").toLowerCase();
+    var sCompact = s.replace(/\s+/g, "");
+    var found = {};
+    for (var i = 0; i < VARIANT_MODIFIERS.length; i++) {
+      var mod = VARIANT_MODIFIERS[i];
+      if (matchesKeyword(s, sCompact, mod)) {
+        found[mod] = true;
+      }
+    }
+    return found;
+  }
+
+  function hasVariantConflict(nameA, nameB) {
+    var a = extractVariantModifiers(nameA);
+    var b = extractVariantModifiers(nameB);
+    var k;
+    for (k in a) {
+      if (Object.prototype.hasOwnProperty.call(a, k) && !b[k]) return true;
+    }
+    for (k in b) {
+      if (Object.prototype.hasOwnProperty.call(b, k) && !a[k]) return true;
+    }
+    return false;
+  }
+
+  function tokenizeCoreName(name) {
+    var cleaned = cleanDisplayName(name).toLowerCase();
+    var rawTokens = cleaned.split(/[\s\-_/.,()[\]{}'"]+/).filter(function (t) {
+      return t.length >= 2 && t !== "유기농" && t !== "국산" && t !== "신선" && t !== "organic" && t !== "fresh";
+    });
+    return rawTokens;
+  }
+
+  // 기존 영수증 이력(rawName/name → itemId)으로부터 매장별·전역 별칭(Alias) 인덱스 구축
+  function buildAliasMapFromReceipts(receipts, existingItems) {
+    var byStoreAndRaw = {};
+    var byGlobalRaw = {};
+    var itemById = {};
+    var itemByName = {};
+    var items = Array.isArray(existingItems) ? existingItems : [];
+    for (var i = 0; i < items.length; i++) {
+      if (!items[i]) continue;
+      if (items[i].id) itemById[items[i].id] = items[i];
+      if (items[i].name) itemByName[items[i].name] = items[i];
+    }
+
+    var rcpts = Array.isArray(receipts) ? receipts : [];
+    // 최신 영수증이 앞에 있으므로 뒤에서부터 순회해 최신 매핑이 우선하도록 함
+    for (var r = rcpts.length - 1; r >= 0; r--) {
+      var rcpt = rcpts[r];
+      if (!rcpt || !Array.isArray(rcpt.items)) continue;
+      var sKey = computeStoreKey(rcpt.storeName);
+      for (var j = 0; j < rcpt.items.length; j++) {
+        var line = rcpt.items[j];
+        if (!line) continue;
+        var target = (line.id && itemById[line.id]) || (line.name && itemByName[line.name]) || null;
+        if (!target) continue;
+        var rawCandidates = [line.rawName, line.name];
+        for (var c = 0; c < rawCandidates.length; c++) {
+          var rk = computeNormalizationKey(rawCandidates[c]);
+          if (!rk) continue;
+          if (sKey) byStoreAndRaw[sKey + "|" + rk] = target.id;
+          byGlobalRaw[rk] = target.id;
+        }
+      }
+    }
+    return { byStoreAndRaw: byStoreAndRaw, byGlobalRaw: byGlobalRaw };
+  }
+
+  // 엔티티 매칭 엔진 (Hard Veto + Store Alias + 결정론적 정규화 키 + 애매 후보 제안)
+  function findMatchingInventoryItem(candidate, existingItems, options) {
+    var items = Array.isArray(existingItems) ? existingItems : [];
+    var opts = options || {};
+    if (!candidate || items.length === 0) {
+      return { matchedItem: null, matchType: "none", suggestedItem: null };
+    }
+
+    var candName = String(candidate.name || "").trim();
+    var candRaw = String(candidate.rawName || "").trim();
+    var candCat = resolveFoodPrior({ name: candName || candRaw, categoryCode: candidate.categoryCode }).categoryCode;
+    var explicitId = candidate.matchedItemId || candidate.id || "";
+    var explicitUser = Boolean(opts.explicitUserSelection);
+
+    function getItemCategory(it) {
+      return resolveFoodPrior({ name: it.name, categoryCode: it.categoryCode }).categoryCode;
+    }
+
+    function passesHardVeto(it) {
+      if (!it || !it.name) return false;
+      var itCat = getItemCategory(it);
+      if (candCat !== "other_grocery" && itCat !== "other_grocery" && candCat !== itCat) {
+        return false;
+      }
+      if (hasVariantConflict(candName || candRaw, it.name)) {
+        return false;
+      }
+      return true;
+    }
+
+    // 1) 명시적 ID (사용자 직접 선택 또는 LLM matchedItemId — LLM 결과는 Hard Veto 검증 필수)
+    if (explicitId) {
+      for (var a = 0; a < items.length; a++) {
+        if (items[a] && items[a].id === explicitId) {
+          if (explicitUser || passesHardVeto(items[a])) {
+            return { matchedItem: items[a], matchType: explicitUser ? "user_selected" : "id", suggestedItem: null };
+          }
+          break;
+        }
+      }
+    }
+
+    // 2) 완전 이름 일치
+    if (candName) {
+      for (var b = 0; b < items.length; b++) {
+        if (items[b] && items[b].name === candName) {
+          return { matchedItem: items[b], matchType: "exact", suggestedItem: null };
+        }
+      }
+    }
+
+    // 3) 매장/전역 Alias 캐시 매칭 (이전 영수증의 rawName/name 이력 기반)
+    var aliasMap = opts.aliasMap || (Array.isArray(opts.receipts) ? buildAliasMapFromReceipts(opts.receipts, items) : null);
+    if (aliasMap) {
+      var sKey = computeStoreKey(opts.storeName);
+      var keysToTry = [computeNormalizationKey(candRaw), computeNormalizationKey(candName)].filter(Boolean);
+      for (var k = 0; k < keysToTry.length; k++) {
+        var aliasId = (sKey && aliasMap.byStoreAndRaw[sKey + "|" + keysToTry[k]]) || aliasMap.byGlobalRaw[keysToTry[k]] || null;
+        if (aliasId) {
+          var aliasTarget = items.find(function (x) { return x && x.id === aliasId; });
+          if (aliasTarget && passesHardVeto(aliasTarget)) {
+            return { matchedItem: aliasTarget, matchType: "alias", suggestedItem: null };
+          }
+        }
+      }
+    }
+
+    // 4) 결정론적 정규화 키 일치 (띄어쓰기·괄호·용량 표기 흔들림 자동 병합 + Hard Veto)
+    var candNormKey = computeNormalizationKey(candName);
+    if (candNormKey) {
+      for (var d = 0; d < items.length; d++) {
+        if (!items[d] || !items[d].name) continue;
+        if (computeNormalizationKey(items[d].name) === candNormKey && passesHardVeto(items[d])) {
+          return { matchedItem: items[d], matchType: "norm_key", suggestedItem: null };
+        }
+      }
+    }
+
+    // 5) 애매한 유사 품목 후보 제안 (자동 병합하지 않고 검수 창에서 1탭 선택 유도)
+    var candTokens = tokenizeCoreName(candName || candRaw);
+    var bestSuggested = null;
+    var bestScore = 0;
+    for (var s = 0; s < items.length; s++) {
+      var it = items[s];
+      if (!passesHardVeto(it)) continue;
+      var itCat = getItemCategory(it);
+      var sameSpecificCat = candCat !== "other_grocery" && candCat === itCat;
+      var itTokens = tokenizeCoreName(it.name);
+      var overlap = 0;
+      for (var t1 = 0; t1 < candTokens.length; t1++) {
+        for (var t2 = 0; t2 < itTokens.length; t2++) {
+          if (
+            candTokens[t1] === itTokens[t2] ||
+            (candTokens[t1].length >= 2 && itTokens[t2].indexOf(candTokens[t1]) !== -1) ||
+            (itTokens[t2].length >= 2 && candTokens[t1].indexOf(itTokens[t2]) !== -1)
+          ) {
+            overlap++;
+            break;
+          }
+        }
+      }
+      var score = 0;
+      if (overlap > 0) {
+        score = overlap * 20 + (sameSpecificCat ? 15 : 0);
+      } else if (sameSpecificCat && isBasicStapleCategory(candCat)) {
+        // 기초 식재료(예: 우유 카테고리 내 '서울우유' vs '유기농 우유')는 같은 카테고리만으로도 제안
+        score = 12;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        bestSuggested = it;
+      }
+    }
+
+    return { matchedItem: null, matchType: "none", suggestedItem: bestSuggested };
+  }
+
   var api = {
     BUILTIN_CATEGORIES: BUILTIN_CATEGORIES,
     VALID_STORAGES: VALID_STORAGES,
@@ -1071,7 +1335,14 @@
     inferCategoryByName: inferCategoryByName,
     resolveFoodPrior: resolveFoodPrior,
     applyRemoteCategoryPriors: applyRemoteCategoryPriors,
-    resetToBuiltinPriors: resetToBuiltinPriors
+    resetToBuiltinPriors: resetToBuiltinPriors,
+    isBasicStapleCategory: isBasicStapleCategory,
+    cleanDisplayName: cleanDisplayName,
+    computeNormalizationKey: computeNormalizationKey,
+    computeStoreKey: computeStoreKey,
+    hasVariantConflict: hasVariantConflict,
+    buildAliasMapFromReceipts: buildAliasMapFromReceipts,
+    findMatchingInventoryItem: findMatchingInventoryItem
   };
 
   if (typeof window !== "undefined") {
