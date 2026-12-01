@@ -830,6 +830,7 @@
     .cons-status-icon { flex-shrink: 0; font-size: 14px; line-height: 1; }
     .cons-name { font-size: var(--font-body); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .cons-sub, .cons-basis { font-size: var(--font-small); color: var(--muted-foreground); }
+    .cons-sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .cons-cell-date { font-size: var(--font-small); color: var(--muted-foreground); font-variant-numeric: tabular-nums; white-space: nowrap; }
     .cons-cell-basis { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 
@@ -2017,13 +2018,21 @@
       var inventoryStore = window.NuvoriStore.createStore();
 
       // 기존 1회 구매 품목 중 과거 OCR의 미개봉 유통기한 환각(예: 꼬들무 90일 > 개봉 상한 21일)이나
-      // 누락된 categoryCode/보관 위치를 Prior KB 기준으로 자동 보정한다 (수동 설정·2회+ 학습 품목은 보존).
+      // 비정규화 제품명·중복 품목·누락된 categoryCode/보관 위치를 Prior KB 기준으로 자동 보정한다 (수동 설정·2회+ 학습 품목은 보존).
       function reconcileUncalibratedPriors(items, receipts) {
         if (!Array.isArray(items) || !window.NuvoriModel || typeof window.NuvoriModel.resolveFoodPrior !== "function") {
           return false;
         }
         var rcptList = Array.isArray(receipts) ? receipts : [];
         var changed = false;
+        if (window.NuvoriFoodPriors && typeof window.NuvoriFoodPriors.normalizeAndDeduplicateInventory === "function") {
+          var normRes = window.NuvoriFoodPriors.normalizeAndDeduplicateInventory(items, rcptList, {
+            inferThumbKey: inferThumbKey
+          });
+          if (normRes && normRes.changed) {
+            changed = true;
+          }
+        }
         var correctedCycleByName = {};
 
         for (var i = 0; i < items.length; i++) {
@@ -4085,9 +4094,28 @@
           statusIcon.setAttribute("aria-label", statusIconLabel);
           statusIcon.title = statusIconLabel;
           titleRow.appendChild(statusIcon);
-          titleRow.appendChild(el("div", "cons-name", item.name));
+          var latestRawName = "";
+          if (matchedReceipts.length > 0) {
+            var latestLine = findReceiptLineForItem(matchedReceipts[0], item);
+            if (latestLine && latestLine.rawName && latestLine.rawName !== item.name) {
+              latestRawName = latestLine.rawName;
+            }
+          }
+          var nameEl = el("div", "cons-name", item.name);
+          if (latestRawName) {
+            nameEl.title = item.name + " (영수증 표기: " + latestRawName + ")";
+          }
+          titleRow.appendChild(nameEl);
           titleWrap.appendChild(titleRow);
-          titleWrap.appendChild(el("div", "cons-sub", formatDaysAgo(item, ev.elapsed)));
+          var subText = formatDaysAgo(item, ev.elapsed);
+          if (latestRawName) {
+            subText += " · " + latestRawName;
+          }
+          var subEl = el("div", "cons-sub", subText);
+          if (latestRawName) {
+            subEl.title = subText;
+          }
+          titleWrap.appendChild(subEl);
           nameCell.appendChild(titleWrap);
           row.appendChild(nameCell);
 

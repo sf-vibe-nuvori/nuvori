@@ -617,6 +617,69 @@ describe("하이브리드 정규화 & 엔티티 매칭 (cleanDisplayName, normKe
   var mSug = fp.findMatchingInventoryItem({ name: "서울우유" }, [{ id: "i_org_milk", name: "유기농 우유", categoryCode: "milk_fresh_dairy" }], { storeName: "H-Mart" });
   assert(mSug.matchedItem === null && mSug.suggestedItem && mSug.suggestedItem.id === "i_org_milk",
     "서울우유 vs 유기농 우유 → 자동 병합 안 하고 suggestedItem으로 제안");
+
+  // 5) canonicalizeItemName: 기초 식재료 짧은 표준화 vs 가공식품 브랜드 유지 + 변형 보존
+  assert(fp.canonicalizeItemName("KS ORG WHOLE MLK 64OZ") === "우유", "영문 코스트코 우유 → 우유");
+  assert(fp.canonicalizeItemName("유기농 우유 1.89L") === "우유", "유기농 우유 1.89L → 우유");
+  assert(fp.canonicalizeItemName("허쉬 초코우유 250ml") === "초코우유", "초코우유 변형 보존");
+  assert(fp.canonicalizeItemName("매일 유당프리 우유 900ml") === "유당프리 우유", "유당프리 변형 보존");
+  assert(fp.canonicalizeItemName("오틀리 오트밀크 1L") === "오트밀크", "오트밀크 변형 보존");
+  assert(fp.canonicalizeItemName("풀무원 국산콩 부침두부 300g") === "두부", "부침두부 → 두부");
+  assert(fp.canonicalizeItemName("초당 순두부 350g") === "순두부", "순두부 변형 보존");
+  assert(fp.canonicalizeItemName("순두부 찌개 양념 150g") === "순두부 찌개 양념", "찌개양념은 두부로 오정규화 금지");
+  assert(fp.canonicalizeItemName("유기농 계란 (12구)") === "계란", "계란 정규화");
+  assert(fp.canonicalizeItemName("ORGANIC BABY SPINACH 10OZ") === "시금치", "영문 시금치 → 시금치");
+  assert(fp.canonicalizeItemName("국내산 한돈 삼겹살 600g") === "삼겹살", "삼겹살 부위 보존");
+  assert(fp.canonicalizeItemName("무농약 당근 1kg") === "당근", "무농약 당근 → 당근 ('무' 오매칭 금지)");
+  assert(fp.canonicalizeItemName("대림선 꼬들무 250g (냉장)") === "대림선 꼬들무", "가공 반찬은 브랜드 유지 + 용량/냉장 제거");
+  assert(fp.canonicalizeItemName("농심 신라면 (5봉지)") === "농심 신라면", "가공식품 브랜드 유지 + 5봉지 제거");
+  assert(fp.canonicalizeItemName("CJ 비비고 왕교자 700g x2") === "CJ 비비고 왕교자", "왕교자 브랜드 유지 + 700g x2 제거");
+
+  // 6) normalizeAndDeduplicateInventory: 기존 저장 품목 자동 정규화 + 중복 병합 + rawName 보존 + 멱등성
+  var legacyItems = [
+    { id: "m_old", name: "유기농 우유 1.89L", lastPurchaseDate: "2026-11-10", price: 5.99, cycleDays: 8 },
+    { id: "m_new", name: "서울우유 1L", lastPurchaseDate: "2026-11-25", price: 4.99, cycleDays: 8 },
+    { id: "m_choco", name: "허쉬 초코우유 250ml", lastPurchaseDate: "2026-11-20", price: 2.50, cycleDays: 8 },
+    { id: "kk_old", name: "대림선 꼬들무 250g", lastPurchaseDate: "2026-11-12", price: 3.99, cycleDays: 12 },
+    { id: "kk_new", name: "대림 선 꼬들무", lastPurchaseDate: "2026-11-26", price: 4.19, cycleDays: 12 }
+  ];
+  var legacyReceipts = [
+    {
+      id: "r_old", storeName: "Costco", purchaseDate: "2026-11-10",
+      addedItemIds: ["m_old", "kk_old"], prevItemMap: {},
+      items: [
+        { id: "m_old", name: "유기농 우유 1.89L", price: 5.99 },
+        { id: "", name: "대림선 꼬들무 250g", price: 3.99 }
+      ]
+    },
+    {
+      id: "r_new", storeName: "H-Mart", purchaseDate: "2026-11-26",
+      addedItemIds: ["m_new", "kk_new", "m_choco"], prevItemMap: {},
+      items: [
+        { id: "m_new", name: "서울우유 1L", price: 4.99 },
+        { id: "kk_new", name: "대림 선 꼬들무", price: 4.19 },
+        { id: "m_choco", name: "허쉬 초코우유 250ml", price: 2.50 }
+      ]
+    }
+  ];
+  var normRes = fp.normalizeAndDeduplicateInventory(legacyItems, legacyReceipts);
+  assert(normRes.changed === true && normRes.mergedCount === 2, "기존 중복 2건(우유, 꼬들무) 자동 병합");
+  assert(legacyItems.length === 3, "5개 → 3개(우유, 초코우유, 대림 선 꼬들무)로 정리 (got " + legacyItems.length + ")");
+  var milkSurv = legacyItems.find(function (x) { return x.name === "우유"; });
+  var chocoSurv = legacyItems.find(function (x) { return x.name === "초코우유"; });
+  var kkSurv = legacyItems.find(function (x) { return x.name === "대림 선 꼬들무"; });
+  assert(milkSurv && milkSurv.id === "m_new" && milkSurv.lastPurchaseDate === "2026-11-25", "최신 구매(m_new) 생존");
+  assert(Boolean(chocoSurv), "초코우유는 우유와 합쳐지지 않고 별도 유지");
+  assert(kkSurv && kkSurv.id === "kk_new", "꼬들무 최신 구매(kk_new) 생존");
+  assert(legacyReceipts[0].items[0].id === "m_new" && legacyReceipts[0].items[0].name === "우유" && legacyReceipts[0].items[0].rawName === "유기농 우유 1.89L",
+    "구 영수증 라인이 survivor로 재연결되고 rawName 보존");
+  assert(legacyReceipts[0].items[1].id === "kk_new" && legacyReceipts[0].items[1].rawName === "대림선 꼬들무 250g",
+    "id 없던 구 꼬들무 영수증 라인도 재연결 + rawName 보존");
+  assert(NuvoriModel.countReceiptsForItem(milkSurv, legacyReceipts) === 2, "병합된 우유 근거 영수증 2건");
+  assert(NuvoriModel.countReceiptsForItem(kkSurv, legacyReceipts) === 2, "병합된 꼬들무 근거 영수증 2건");
+  // 멱등성 검증: 두 번째 호출 시 changed=false
+  var normRes2 = fp.normalizeAndDeduplicateInventory(legacyItems, legacyReceipts);
+  assert(normRes2.changed === false && legacyItems.length === 3, "재실행 시 멱등성(changed=false)");
 });
 
 // ============================================================

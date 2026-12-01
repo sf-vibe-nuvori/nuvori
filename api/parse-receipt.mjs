@@ -94,7 +94,9 @@ export function normalizeParsedPayload(parsed, fallbackDate, existingItems = [])
           if (!it || typeof it !== "object") return null;
           const rawNameStr = typeof it.rawName === "string" ? it.rawName.trim().slice(0, 160) : "";
           const rawDisplay = typeof it.name === "string" ? it.name.trim().slice(0, 120) : "";
-          const name = foodPriors.cleanDisplayName(rawDisplay || rawNameStr).slice(0, 120);
+          const rawCatHint = typeof it.categoryCode === "string" ? it.categoryCode.trim().toLowerCase() : "";
+          const validCatHint = ALLOWED_CATEGORY_CODES.has(rawCatHint) ? rawCatHint : null;
+          const name = foodPriors.canonicalizeItemName(rawDisplay || rawNameStr, validCatHint).slice(0, 120);
           if (!name) return null;
           const rawName = (rawNameStr || rawDisplay).slice(0, 160);
           const priceNum = Number(it.price);

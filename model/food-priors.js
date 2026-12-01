@@ -261,7 +261,7 @@
       sourceRef: "USDA FoodKeeper (Fresh milk ~7d past purchase) & 가구 표준 소비주기",
       keywords: [
         "우유", "저지방우유", "무지방우유", "락토프리", "유당프리", "두유", "오트밀크", "아몬드밀크", "아몬드브리즈", "생크림", "휘핑크림",
-        "whole milk", "skim milk", "oat milk", "almond milk", "soy milk", "half and half", "heavy cream", "milk"
+        "whole milk", "skim milk", "oat milk", "almond milk", "soy milk", "half and half", "heavy cream", "lactaid", "milk", "mlk"
       ],
       excludeKeywords: ["연유", "분유", "코코넛밀크", "밀크티", "초콜릿", "과자", "빵", "아이스크림", "요거트"]
     },
@@ -288,7 +288,7 @@
       defaultPackAmount: 12,
       defaultPackGroup: "count",
       sourceRef: "USDA FoodKeeper (Fresh shell eggs 3-5w refrigerated)",
-      keywords: ["계란", "달걀", "유정란", "무항생제란", "특란", "대란", "왕란", "구운계란", "훈제란", "메추리알", "eggs", "egg", "organic eggs"],
+      keywords: ["계란", "달걀", "유정란", "무항생제란", "목초란", "특란", "대란", "왕란", "구운계란", "훈제란", "반숙란", "메추리알", "eggs", "egg", "organic eggs"],
       excludeKeywords: ["과자", "빵", "국수", "면", "말이", "장조림", "에그타르트"]
     },
     {
@@ -1109,17 +1109,259 @@
     s = s.replace(/^#\d+\s+/, "");
     // 뒤쪽 POS 세금/푸드스탬프 단일 문자 플래그 (예: " F", " T", " E") 제거
     s = s.replace(/\s+[FTEft]$/, "");
-    // 끝의 괄호 용량/개수 표기 제거: (1.89L), (12구), (5봉지), (250g), (16 oz) 등
-    var sizeParenRe = /\s*\(\s*\d+(?:\.\d+)?\s*(?:g|kg|oz|lb|lbs|ml|l|fl\s*oz|gal|ct|pk|ea|pack|개|구|봉|봉지|팩|입|단|병|캔|통|묶음)\s*\)\s*$/i;
-    var sizeBareRe = /\s*(?:[×x*]\s*)?\d+(?:\.\d+)?\s*(?:g|kg|oz|lb|lbs|ml|l|fl\s*oz|gal|ct|pk|ea|pack|개|구|봉|봉지|팩|입|단|병|캔|통|묶음)\s*$/i;
+    // 끝의 괄호/대괄호 용량·개수·보관/원산지 태그 제거: (1.89L), [500g], (12구), (5봉지), (냉동) 등
+    var sizeParenRe = /\s*[(\[]\s*\d+(?:\.\d+)?\s*(?:g|kg|oz|lb|lbs|ml|l|fl\s*oz|gal|ct|pk|ea|pack|개입|개|구|봉|봉지|팩|입|단|병|캔|통|묶음)\s*(?:[×x*]\s*\d+)?\s*[)\]]\s*$/i;
+    var tagParenRe = /\s*[(\[]\s*(?:냉동|냉장|실온|국산|국내산|수입산|생물|손질|세척)\s*[)\]]\s*$/i;
+    var sizeBareRe = /\s*(?:[×x*]\s*)?\d+(?:\.\d+)?\s*(?:g|kg|oz|lb|lbs|ml|l|fl\s*oz|gal|ct|pk|ea|pack|개입|개|구|봉|봉지|팩|입|단|병|캔|통|묶음)(?:\s*[×x*]\s*\d+)?\s*$/i;
+    var multBareRe = /\s*[×x*]\s*\d+\s*$/i;
     var prev = "";
-    for (var pass = 0; pass < 3 && s !== prev; pass++) {
+    for (var pass = 0; pass < 4 && s !== prev; pass++) {
       prev = s;
       s = s.replace(sizeParenRe, "").trim();
+      s = s.replace(tagParenRe, "").trim();
       s = s.replace(sizeBareRe, "").trim();
+      s = s.replace(multBareRe, "").trim();
     }
     s = s.replace(/\s+/g, " ").trim();
     return s || original;
+  }
+
+  // 기초·신선 식재료 카테고리별 정규화 사전 (카테고리 내부에서만 동작하므로 교차 오매칭 원천 차단)
+  // 변형·품종·부위 규칙을 일반 식재료보다 먼저 배치해 초코우유/순두부/삼겹살 등을 안전하게 구분한다.
+  var STAPLE_CANONICAL_RULES = {
+    milk_fresh_dairy: [
+      { canonical: "초코우유", keys: ["초코우유", "초코", "chocolate"] },
+      { canonical: "딸기우유", keys: ["딸기우유", "딸기", "strawberry"] },
+      { canonical: "바나나우유", keys: ["바나나우유", "바나나", "banana"] },
+      { canonical: "커피우유", keys: ["커피우유", "커피", "coffee"] },
+      { canonical: "유당프리 우유", keys: ["유당프리", "락토프리", "소화가 잘되는", "lactose free", "lactaid"] },
+      { canonical: "무지방 우유", keys: ["무지방", "skim", "fat free"] },
+      { canonical: "저지방 우유", keys: ["저지방", "lowfat", "low fat", "1%", "2%"] },
+      { canonical: "오트밀크", keys: ["오트밀크", "오트", "oat milk", "oatmilk"] },
+      { canonical: "아몬드밀크", keys: ["아몬드밀크", "아몬드브리즈", "아몬드", "almond milk", "almondmilk"] },
+      { canonical: "두유", keys: ["두유", "soy milk", "soymilk"] },
+      { canonical: "생크림", keys: ["생크림", "휘핑크림", "heavy cream", "whipping cream"] },
+      { canonical: "하프앤하프", keys: ["하프앤하프", "half and half", "half & half"] },
+      { canonical: "우유", keys: ["우유", "milk", "mlk"] }
+    ],
+    eggs: [
+      { canonical: "메추리알", keys: ["메추리알", "quail egg"] },
+      { canonical: "훈제란", keys: ["훈제란", "smoked egg"] },
+      { canonical: "구운계란", keys: ["구운계란", "구운란", "맥반석"] },
+      { canonical: "반숙란", keys: ["반숙란", "감동란"] },
+      { canonical: "계란", keys: ["계란", "달걀", "유정란", "무항생제란", "목초란", "특란", "대란", "왕란", "초란", "eggs", "egg"] }
+    ],
+    tofu_soy_curd: [
+      { canonical: "순두부", keys: ["순두부", "soft tofu", "silken tofu"] },
+      { canonical: "연두부", keys: ["연두부"] },
+      { canonical: "두부면", keys: ["두부면", "tofu noodle"] },
+      { canonical: "두부", keys: ["두부", "tofu"] }
+    ],
+    leafy_greens: [
+      { canonical: "시금치", keys: ["시금치", "spinach"] },
+      { canonical: "로메인", keys: ["로메인", "romaine"] },
+      { canonical: "양상추", keys: ["양상추", "iceberg"] },
+      { canonical: "상추", keys: ["상추", "lettuce"] },
+      { canonical: "깻잎", keys: ["깻잎", "perilla"] },
+      { canonical: "청경채", keys: ["청경채", "bok choy", "pak choi"] },
+      { canonical: "알배추", keys: ["알배추", "알배기"] },
+      { canonical: "배추", keys: ["배추", "napa cabbage"] },
+      { canonical: "케일", keys: ["케일", "kale"] },
+      { canonical: "루꼴라", keys: ["루꼴라", "arugula"] },
+      { canonical: "부추", keys: ["부추", "chives", "chive"] },
+      { canonical: "미나리", keys: ["미나리", "water dropwort"] },
+      { canonical: "봄동", keys: ["봄동"] },
+      { canonical: "쑥갓", keys: ["쑥갓", "chrysanthemum"] },
+      { canonical: "근대", keys: ["근대", "chard"] },
+      { canonical: "아욱", keys: ["아욱"] },
+      { canonical: "샐러드 채소", keys: ["샐러드", "어린잎", "spring mix", "salad mix", "baby greens"] }
+    ],
+    fresh_herbs: [
+      { canonical: "고수", keys: ["고수", "실란트로", "cilantro", "coriander"] },
+      { canonical: "바질", keys: ["바질", "basil"] },
+      { canonical: "파슬리", keys: ["파슬리", "parsley"] },
+      { canonical: "민트", keys: ["민트", "애플민트", "mint"] },
+      { canonical: "로즈마리", keys: ["로즈마리", "rosemary"] },
+      { canonical: "타임", keys: ["타임", "thyme"] },
+      { canonical: "딜", keys: ["딜", "dill"] }
+    ],
+    sprouts_bean: [
+      { canonical: "숙주", keys: ["숙주", "mung bean sprout"] },
+      { canonical: "콩나물", keys: ["콩나물", "soybean sprout", "bean sprout"] }
+    ],
+    mushrooms: [
+      { canonical: "팽이버섯", keys: ["팽이", "enoki"] },
+      { canonical: "새송이버섯", keys: ["새송이", "king oyster"] },
+      { canonical: "표고버섯", keys: ["표고", "shiitake"] },
+      { canonical: "느타리버섯", keys: ["느타리", "oyster mushroom"] },
+      { canonical: "양송이버섯", keys: ["양송이", "button mushroom", "cremini", "portobello"] },
+      { canonical: "만가닥버섯", keys: ["만가닥", "shimeji"] },
+      { canonical: "목이버섯", keys: ["목이"] }
+    ],
+    root_allium_veg: [
+      { canonical: "쪽파", keys: ["쪽파", "실파"] },
+      { canonical: "대파", keys: ["대파", "green onion", "scallion"] },
+      { canonical: "양파", keys: ["양파", "onion"] },
+      { canonical: "다진마늘", keys: ["다진마늘", "minced garlic"] },
+      { canonical: "마늘", keys: ["마늘", "garlic"] },
+      { canonical: "생강", keys: ["생강", "ginger"] },
+      { canonical: "고구마", keys: ["고구마", "sweet potato"] },
+      { canonical: "감자", keys: ["감자", "potato"] },
+      { canonical: "당근", keys: ["당근", "carrot"] },
+      { canonical: "연근", keys: ["연근", "lotus root"] },
+      { canonical: "우엉", keys: ["우엉", "burdock"] },
+      { canonical: "비트", keys: ["비트", "beet"] },
+      { canonical: "무", keys: ["조선무", "다발무", "세척무", "흙무", "무우", "korean radish", "daikon", "radish"], exactWord: "무" }
+    ],
+    fruiting_veg: [
+      { canonical: "방울토마토", keys: ["방울토마토", "대추토마토", "cherry tomato", "grape tomato"] },
+      { canonical: "토마토", keys: ["토마토", "tomato"] },
+      { canonical: "애호박", keys: ["애호박", "zucchini"] },
+      { canonical: "단호박", keys: ["단호박", "kabocha"] },
+      { canonical: "오이", keys: ["오이", "cucumber"] },
+      { canonical: "가지", keys: ["가지", "eggplant"] },
+      { canonical: "청양고추", keys: ["청양고추", "청양"] },
+      { canonical: "아삭이고추", keys: ["아삭이고추", "오이고추"] },
+      { canonical: "꽈리고추", keys: ["꽈리고추"] },
+      { canonical: "홍고추", keys: ["홍고추"] },
+      { canonical: "고추", keys: ["풋고추", "고추", "jalapeno", "chili pepper"] },
+      { canonical: "파프리카", keys: ["파프리카", "피망", "bell pepper"] },
+      { canonical: "옥수수", keys: ["옥수수", "corn"] }
+    ],
+    cruciferous_stalk_veg: [
+      { canonical: "양배추", keys: ["양배추", "cabbage"] },
+      { canonical: "브로콜리", keys: ["브로콜리", "broccoli"] },
+      { canonical: "콜리플라워", keys: ["콜리플라워", "cauliflower"] },
+      { canonical: "셀러리", keys: ["셀러리", "celery"] },
+      { canonical: "아스파라거스", keys: ["아스파라거스", "asparagus"] },
+      { canonical: "그린빈", keys: ["그린빈", "green bean"] }
+    ],
+    soft_berries: [
+      { canonical: "딸기", keys: ["딸기", "strawberry"] },
+      { canonical: "블루베리", keys: ["블루베리", "blueberry"] },
+      { canonical: "라즈베리", keys: ["라즈베리", "raspberry"] },
+      { canonical: "블랙베리", keys: ["블랙베리", "blackberry"] },
+      { canonical: "샤인머스캣", keys: ["샤인머스캣", "샤인머스켓"] },
+      { canonical: "포도", keys: ["포도", "grape"] },
+      { canonical: "체리", keys: ["체리", "cherry"] }
+    ],
+    stone_tropical_fruit: [
+      { canonical: "아보카도", keys: ["아보카도", "avocado"] },
+      { canonical: "바나나", keys: ["바나나", "banana"] },
+      { canonical: "복숭아", keys: ["복숭아", "천도", "peach", "nectarine"] },
+      { canonical: "망고", keys: ["망고", "mango"] },
+      { canonical: "수박", keys: ["수박", "watermelon"] },
+      { canonical: "참외", keys: ["참외", "korean melon"] },
+      { canonical: "멜론", keys: ["멜론", "메론", "cantaloupe", "honeydew", "melon"] },
+      { canonical: "파인애플", keys: ["파인애플", "pineapple"] },
+      { canonical: "키위", keys: ["키위", "kiwi"] },
+      { canonical: "자두", keys: ["자두", "plum"] }
+    ],
+    hard_fruit: [
+      { canonical: "사과", keys: ["사과", "부사", "후지", "apple"] },
+      { canonical: "배", keys: ["신고배", "황금배", "asian pear", "pear"], exactWord: "배" },
+      { canonical: "오렌지", keys: ["오렌지", "네이블", "orange"] },
+      { canonical: "귤", keys: ["감귤", "한라봉", "천혜향", "레드향", "노지귤", "tangerine", "mandarin", "clementine"], exactWord: "귤" },
+      { canonical: "레몬", keys: ["레몬", "lemon"] },
+      { canonical: "라임", keys: ["라임", "lime"] },
+      { canonical: "자몽", keys: ["자몽", "grapefruit"] },
+      { canonical: "감", keys: ["단감", "대봉감", "홍시", "persimmon"], exactWord: "감" }
+    ],
+    fresh_poultry_meat: [
+      { canonical: "삼겹살", keys: ["삼겹살", "삼겹", "pork belly"] },
+      { canonical: "목살", keys: ["목살", "목심", "pork butt", "pork shoulder"] },
+      { canonical: "항정살", keys: ["항정살", "항정"] },
+      { canonical: "앞다리살", keys: ["앞다리살", "앞다리", "전지"] },
+      { canonical: "갈비", keys: ["갈비", "short rib", "ribs"] },
+      { canonical: "차돌박이", keys: ["차돌박이", "차돌"] },
+      { canonical: "등심", keys: ["등심", "채끝", "ribeye", "sirloin"] },
+      { canonical: "안심", keys: ["안심", "tenderloin"] },
+      { canonical: "불고기", keys: ["불고기", "bulgogi"] },
+      { canonical: "다짐육", keys: ["다짐육", "간고기", "ground beef", "ground pork", "ground turkey"] },
+      { canonical: "닭가슴살", keys: ["닭가슴살", "chicken breast"] },
+      { canonical: "닭다리", keys: ["닭다리", "닭봉", "닭윙", "닭날개", "chicken thigh", "drumstick", "chicken wing"] },
+      { canonical: "닭안심", keys: ["닭안심"] },
+      { canonical: "닭고기", keys: ["생닭", "닭고기", "영계", "whole chicken", "chicken"] },
+      { canonical: "소고기", keys: ["소고기", "쇠고기", "한우", "국거리", "beef"] },
+      { canonical: "돼지고기", keys: ["돼지고기", "한돈", "pork"] }
+    ],
+    fresh_fish_seafood: [
+      { canonical: "연어", keys: ["연어", "salmon"] },
+      { canonical: "고등어", keys: ["고등어", "mackerel"] },
+      { canonical: "갈치", keys: ["갈치"] },
+      { canonical: "조기", keys: ["조기", "굴비"] },
+      { canonical: "삼치", keys: ["삼치"] },
+      { canonical: "오징어", keys: ["오징어", "squid"] },
+      { canonical: "낙지", keys: ["낙지"] },
+      { canonical: "문어", keys: ["문어", "octopus"] },
+      { canonical: "새우", keys: ["새우", "shrimp"] },
+      { canonical: "전복", keys: ["전복", "abalone"] },
+      { canonical: "조개", keys: ["바지락", "조개", "모시조개", "clam"] },
+      { canonical: "홍합", keys: ["홍합", "mussel"] },
+      { canonical: "굴", keys: ["생굴", "석화", "oyster"], exactWord: "굴" },
+      { canonical: "꽃게", keys: ["꽃게", "crab"] },
+      { canonical: "광어", keys: ["광어"] }
+    ],
+    rice_grains: [
+      { canonical: "현미", keys: ["현미", "brown rice"] },
+      { canonical: "찹쌀", keys: ["찹쌀", "sweet rice", "glutinous rice"] },
+      { canonical: "흑미", keys: ["흑미", "black rice"] },
+      { canonical: "잡곡", keys: ["잡곡", "오곡", "mixed grain"] },
+      { canonical: "퀴노아", keys: ["퀴노아", "quinoa"] },
+      { canonical: "렌틸콩", keys: ["렌틸", "lentil"] },
+      { canonical: "쌀", keys: ["백미", "경기미", "이천쌀", "고시히카리", "신동진", "white rice", "jasmine rice", "sushi rice", "basmati", "rice"], exactWord: "쌀" }
+    ],
+    cooking_oil: [
+      { canonical: "올리브유", keys: ["올리브유", "올리브오일", "엑스트라버진", "olive oil"] },
+      { canonical: "참기름", keys: ["참기름", "sesame oil"] },
+      { canonical: "들기름", keys: ["들기름", "perilla oil"] },
+      { canonical: "아보카도 오일", keys: ["아보카도오일", "아보카도 오일", "avocado oil"] },
+      { canonical: "포도씨유", keys: ["포도씨유", "grapeseed oil"] },
+      { canonical: "카놀라유", keys: ["카놀라유", "canola oil"] },
+      { canonical: "고추기름", keys: ["고추기름", "chili oil"] },
+      { canonical: "식용유", keys: ["식용유", "해바라기유", "콩기름", "vegetable oil", "cooking oil"] }
+    ]
+  };
+
+  function matchesExactWord(str, word) {
+    if (!word) return false;
+    var tokens = str.split(/[\s\-_/.,()[\]{}'"]+/).filter(Boolean);
+    for (var i = 0; i < tokens.length; i++) {
+      if (tokens[i] === word) return true;
+    }
+    return false;
+  }
+
+  // 하이브리드 제품명 정규화:
+  // - 기초·신선 식재료(우유·계란·두부·시금치·대파 등): 짧은 표준 식재료명으로 정규화 (맛·부위·종류 변형은 유지)
+  // - 브랜드/맛이 정체성인 가공식품·반찬(신라면·비비고 왕교자·대림 선 꼬들무 등): 브랜드·제품명은 유지하고 용량/POS 찌꺼기만 제거
+  function canonicalizeItemName(rawName, categoryCode) {
+    var cleaned = cleanDisplayName(rawName);
+    if (!cleaned) return "";
+    var prior = resolveFoodPrior({ name: cleaned, categoryCode: categoryCode });
+    var cat = prior ? prior.categoryCode : "other_grocery";
+    if (!isBasicStapleCategory(cat)) {
+      return cleaned;
+    }
+    var rules = STAPLE_CANONICAL_RULES[cat];
+    if (!Array.isArray(rules) || rules.length === 0) {
+      return cleaned;
+    }
+    var lower = cleaned.toLowerCase();
+    var compact = lower.replace(/\s+/g, "");
+    for (var i = 0; i < rules.length; i++) {
+      var rule = rules[i];
+      if (rule.exactWord && matchesExactWord(lower, rule.exactWord)) {
+        return rule.canonical;
+      }
+      var keys = rule.keys || [];
+      for (var j = 0; j < keys.length; j++) {
+        if (matchesKeyword(lower, compact, keys[j])) {
+          return rule.canonical;
+        }
+      }
+    }
+    return cleaned;
   }
 
   // 결정론적 중복 비교 키: 용량·공백·괄호·특수문자 제거 + 소문자화
@@ -1326,6 +1568,233 @@
     return { matchedItem: null, matchType: "none", suggestedItem: bestSuggested };
   }
 
+  // 기존 저장된 인벤토리 품목의 하이브리드 이름 정규화 + 안전 중복 병합 (원문 rawName 무손실 보존)
+  function normalizeAndDeduplicateInventory(items, receipts, options) {
+    var list = Array.isArray(items) ? items : [];
+    var rcptList = Array.isArray(receipts) ? receipts : [];
+    var opts = options || {};
+    var inferThumbKeyFn = typeof opts.inferThumbKey === "function" ? opts.inferThumbKey : null;
+    var changed = false;
+    var renamedCount = 0;
+    var mergedCount = 0;
+
+    // 1) 개별 품목명 하이브리드 정규화 + 연결 영수증 라인에 원문 rawName 보존
+    for (var i = 0; i < list.length; i++) {
+      var item = list[i];
+      if (!item || typeof item.name !== "string") continue;
+      var oldName = item.name.trim();
+      if (!oldName) continue;
+      var canon = canonicalizeItemName(oldName, item.categoryCode);
+      if (!canon || canon === oldName) continue;
+
+      for (var r = 0; r < rcptList.length; r++) {
+        var rcpt = rcptList[r];
+        if (!rcpt || !Array.isArray(rcpt.items)) continue;
+        for (var j = 0; j < rcpt.items.length; j++) {
+          var line = rcpt.items[j];
+          if (!line) continue;
+          if ((line.id && item.id && line.id === item.id) || line.name === oldName) {
+            if (!line.rawName) line.rawName = oldName;
+            if (!line.id && item.id) line.id = item.id;
+            line.name = canon;
+          }
+        }
+      }
+
+      item.name = canon;
+      if (inferThumbKeyFn && (!item.thumbKey || item.thumbKey === "default_item")) {
+        item.thumbKey = inferThumbKeyFn(canon);
+      }
+      renamedCount++;
+      changed = true;
+    }
+
+    // 2) 정규화 후 동일 normKey로 합쳐지는 기존 중복 품목 안전 병합 (카테고리·수식어 Hard Veto 준수)
+    function itemCategory(it) {
+      return resolveFoodPrior({ name: it.name, categoryCode: it.categoryCode }).categoryCode;
+    }
+    function isFresher(cand, existing) {
+      var d1 = typeof cand.lastPurchaseDate === "string" ? cand.lastPurchaseDate : "";
+      var d2 = typeof existing.lastPurchaseDate === "string" ? existing.lastPurchaseDate : "";
+      if (d1 !== d2) return d1 > d2;
+      if (!cand.isManuallyAdded && existing.isManuallyAdded) return true;
+      return false;
+    }
+
+    var survivors = [];
+    var absorbedToSurvivor = {};
+    var absorbedNameToSurvivor = {};
+    var absorbedSnapshot = {};
+
+    for (var k = 0; k < list.length; k++) {
+      var cand = list[k];
+      if (!cand || !cand.name) continue;
+      var candKey = computeNormalizationKey(cand.name);
+      var candCat = itemCategory(cand);
+      var hitIdx = -1;
+
+      if (candKey) {
+        for (var s = 0; s < survivors.length; s++) {
+          var ex = survivors[s];
+          if (computeNormalizationKey(ex.name) !== candKey) continue;
+          var exCat = itemCategory(ex);
+          if (candCat !== "other_grocery" && exCat !== "other_grocery" && candCat !== exCat) continue;
+          if (hasVariantConflict(cand.name, ex.name)) continue;
+          hitIdx = s;
+          break;
+        }
+      }
+
+      if (hitIdx === -1) {
+        survivors.push(cand);
+      } else {
+        var existing = survivors[hitIdx];
+        var winner = existing;
+        var loser = cand;
+        if (isFresher(cand, existing)) {
+          winner = cand;
+          loser = existing;
+          survivors[hitIdx] = winner;
+        }
+        if (loser.cycleDaysManual && !winner.cycleDaysManual && loser.cycleDays >= 1) {
+          winner.cycleDays = loser.cycleDays;
+          winner.cycleDaysManual = true;
+        }
+        if ((!winner.categoryCode || winner.categoryCode === "other_grocery") && loser.categoryCode) {
+          winner.categoryCode = loser.categoryCode;
+        }
+        if (loser.id) {
+          absorbedToSurvivor[loser.id] = winner;
+          try { absorbedSnapshot[loser.id] = JSON.parse(JSON.stringify(loser)); } catch (_) { absorbedSnapshot[loser.id] = loser; }
+        }
+        if (loser.name) {
+          absorbedNameToSurvivor[loser.name] = winner;
+        }
+        mergedCount++;
+        changed = true;
+      }
+    }
+
+    // 체인 해소 (A -> B -> C 인 경우 최종 survivor로 단일화)
+    function resolveFinalSurvivor(id) {
+      var cur = absorbedToSurvivor[id];
+      var guard = 0;
+      while (cur && cur.id && absorbedToSurvivor[cur.id] && guard < 10) {
+        cur = absorbedToSurvivor[cur.id];
+        guard++;
+      }
+      return cur || null;
+    }
+
+    if (mergedCount > 0) {
+      list.splice(0, list.length);
+      for (var si = 0; si < survivors.length; si++) {
+        list.push(survivors[si]);
+      }
+
+      var creatorReceiptsBySurvivorId = {};
+      for (var rr = 0; rr < rcptList.length; rr++) {
+        var rec = rcptList[rr];
+        if (!rec) continue;
+
+        if (Array.isArray(rec.items)) {
+          for (var li = 0; li < rec.items.length; li++) {
+            var ln = rec.items[li];
+            if (!ln) continue;
+            var target = ln.id ? resolveFinalSurvivor(ln.id) : null;
+            if (!target && !ln.id && ln.name && absorbedNameToSurvivor[ln.name]) {
+              var nameTarget = absorbedNameToSurvivor[ln.name];
+              target = (nameTarget && nameTarget.id && resolveFinalSurvivor(nameTarget.id)) || nameTarget;
+            }
+            if (target) {
+              if (!ln.rawName) ln.rawName = ln.name;
+              ln.id = target.id;
+              ln.name = target.name;
+            }
+          }
+        }
+
+        if (Array.isArray(rec.addedItemIds)) {
+          var nextAdded = [];
+          for (var ai = 0; ai < rec.addedItemIds.length; ai++) {
+            var aid = rec.addedItemIds[ai];
+            var mapped = resolveFinalSurvivor(aid);
+            var finalId = mapped ? mapped.id : aid;
+            if (nextAdded.indexOf(finalId) === -1) nextAdded.push(finalId);
+          }
+          rec.addedItemIds = nextAdded;
+          for (var na = 0; na < nextAdded.length; na++) {
+            var sid = nextAdded[na];
+            if (!creatorReceiptsBySurvivorId[sid]) creatorReceiptsBySurvivorId[sid] = [];
+            creatorReceiptsBySurvivorId[sid].push(rec);
+          }
+        }
+
+        if (rec.prevItemMap && typeof rec.prevItemMap === "object") {
+          var prevKeys = Object.keys(rec.prevItemMap);
+          for (var pk = 0; pk < prevKeys.length; pk++) {
+            var oldKey = prevKeys[pk];
+            var mappedPrev = resolveFinalSurvivor(oldKey);
+            if (mappedPrev && mappedPrev.id && mappedPrev.id !== oldKey) {
+              if (!rec.prevItemMap[mappedPrev.id]) {
+                var snap = rec.prevItemMap[oldKey];
+                if (snap && typeof snap === "object") {
+                  snap.id = mappedPrev.id;
+                  snap.name = mappedPrev.name;
+                  rec.prevItemMap[mappedPrev.id] = snap;
+                }
+              }
+              delete rec.prevItemMap[oldKey];
+            }
+          }
+        }
+      }
+
+      // 복수 영수증이 동일 survivor.id를 addedItemIds로 갖고 있으면 가장 오래된 영수증에만 생성 책임을 남긴다
+      var creatorIds = Object.keys(creatorReceiptsBySurvivorId);
+      for (var ci = 0; ci < creatorIds.length; ci++) {
+        var cid = creatorIds[ci];
+        var recs = creatorReceiptsBySurvivorId[cid];
+        if (recs.length <= 1) continue;
+        recs.sort(function (a, b) {
+          return String(a.purchaseDate || "").localeCompare(String(b.purchaseDate || ""));
+        });
+        for (var rx = 1; rx < recs.length; rx++) {
+          var newerRec = recs[rx];
+          newerRec.addedItemIds = newerRec.addedItemIds.filter(function (x) { return x !== cid; });
+          if (!newerRec.prevItemMap || typeof newerRec.prevItemMap !== "object") newerRec.prevItemMap = {};
+          if (!newerRec.prevItemMap[cid]) {
+            // 직전 상태를 추정할 스냅샷이 있으면 보관
+            var fallbackSnap = null;
+            for (var ak in absorbedSnapshot) {
+              if (Object.prototype.hasOwnProperty.call(absorbedSnapshot, ak)) {
+                var fin = resolveFinalSurvivor(ak);
+                if (fin && fin.id === cid) {
+                  fallbackSnap = absorbedSnapshot[ak];
+                  break;
+                }
+              }
+            }
+            if (fallbackSnap) {
+              var cloneSnap = JSON.parse(JSON.stringify(fallbackSnap));
+              cloneSnap.id = cid;
+              cloneSnap.name = survivors.find(function (x) { return x.id === cid; }).name;
+              newerRec.prevItemMap[cid] = cloneSnap;
+            }
+          }
+        }
+      }
+    }
+
+    return {
+      changed: changed,
+      renamedCount: renamedCount,
+      mergedCount: mergedCount,
+      items: list,
+      receipts: rcptList
+    };
+  }
+
   var api = {
     BUILTIN_CATEGORIES: BUILTIN_CATEGORIES,
     VALID_STORAGES: VALID_STORAGES,
@@ -1338,11 +1807,13 @@
     resetToBuiltinPriors: resetToBuiltinPriors,
     isBasicStapleCategory: isBasicStapleCategory,
     cleanDisplayName: cleanDisplayName,
+    canonicalizeItemName: canonicalizeItemName,
     computeNormalizationKey: computeNormalizationKey,
     computeStoreKey: computeStoreKey,
     hasVariantConflict: hasVariantConflict,
     buildAliasMapFromReceipts: buildAliasMapFromReceipts,
-    findMatchingInventoryItem: findMatchingInventoryItem
+    findMatchingInventoryItem: findMatchingInventoryItem,
+    normalizeAndDeduplicateInventory: normalizeAndDeduplicateInventory
   };
 
   if (typeof window !== "undefined") {
