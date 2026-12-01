@@ -467,9 +467,20 @@
         if (n.categoryCode && (!found.categoryCode || found.categoryCode === "other_grocery")) {
           found.categoryCode = n.categoryCode;
         }
-        if ((!found.baselineSizeAmount || !found.baselineSizeGroup) && pkg.group && pkg.unitAmount !== null) {
-          found.baselineSizeAmount = pkg.unitAmount;
-          found.baselineSizeGroup = pkg.group;
+        if (!found.baselineSizeAmount || !found.baselineSizeGroup) {
+          var foundPrior = (model && typeof model.resolveFoodPrior === "function")
+            ? model.resolveFoodPrior({ name: found.name, categoryCode: found.categoryCode || n.categoryCode })
+            : null;
+          if (
+            foundPrior && foundPrior.baselineSizeAmount && foundPrior.baselineSizeGroup &&
+            (!pkg.group || pkg.group === foundPrior.baselineSizeGroup)
+          ) {
+            found.baselineSizeAmount = foundPrior.baselineSizeAmount;
+            found.baselineSizeGroup = foundPrior.baselineSizeGroup;
+          } else if (pkg.group && pkg.unitAmount !== null) {
+            found.baselineSizeAmount = pkg.unitAmount;
+            found.baselineSizeGroup = pkg.group;
+          }
         }
         found.boughtDay = computedBoughtDay;
         found.price = n.price;
@@ -488,12 +499,18 @@
         var itemPrior = (model && typeof model.resolveFoodPrior === "function")
           ? model.resolveFoodPrior({ name: n.name, categoryCode: n.categoryCode, rawCycleDays: n.cycleDays })
           : null;
-        var resolvedBaseAmt = (pkg.group && pkg.unitAmount !== null)
-          ? pkg.unitAmount
-          : (itemPrior ? itemPrior.baselineSizeAmount : null);
-        var resolvedBaseGrp = (pkg.group && pkg.unitAmount !== null)
-          ? pkg.group
-          : (itemPrior ? itemPrior.baselineSizeGroup : null);
+        // 고정 표준 유닛 우선: 카테고리 표준 패키지(예: 우유 1000ml, 꼬들무 250g)가 있고
+        // 단위군이 일치(또는 중량 미표기)하면 첫 구매 크기로 덮어쓰지 않고 표준 유닛에 고정한다.
+        var useCategoryBaseline = Boolean(
+          itemPrior && itemPrior.baselineSizeAmount && itemPrior.baselineSizeGroup &&
+          (!pkg.group || pkg.group === itemPrior.baselineSizeGroup)
+        );
+        var resolvedBaseAmt = useCategoryBaseline
+          ? itemPrior.baselineSizeAmount
+          : ((pkg.group && pkg.unitAmount !== null) ? pkg.unitAmount : null);
+        var resolvedBaseGrp = useCategoryBaseline
+          ? itemPrior.baselineSizeGroup
+          : ((pkg.group && pkg.unitAmount !== null) ? pkg.group : null);
         workingItems.unshift({
           id: newId,
           remoteId: null,

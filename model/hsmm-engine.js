@@ -236,6 +236,33 @@
     return computePackageScale(item).effectiveCycleDays;
   }
 
+  function formatBaselineUnit(item) {
+    var scaleInfo = computePackageScale(item || {});
+    var pkg = scaleInfo.pkg;
+    var amt = scaleInfo.baselineAmount;
+    var grp = scaleInfo.baselineGroup;
+    if (pkg && pkg.totalAmount !== null && amt !== null && amt > 0 && grp) {
+      if (grp === "volume_ml") {
+        if (amt >= 1000) {
+          var liters = amt / 1000;
+          return (Math.abs(liters - Math.round(liters)) < 1e-6 ? Math.round(liters) : Math.round(liters * 100) / 100) + "L";
+        }
+        return Math.round(amt) + "ml";
+      }
+      if (grp === "weight_g") {
+        if (amt >= 1000) {
+          var kg = amt / 1000;
+          return (Math.abs(kg - Math.round(kg)) < 1e-6 ? Math.round(kg) : Math.round(kg * 100) / 100) + "kg";
+        }
+        return Math.round(amt) + "g";
+      }
+      if (grp === "count") {
+        return Math.round(amt) + "개";
+      }
+    }
+    return "1팩";
+  }
+
   function formatPackageBadge(item) {
     var pkg = normalizePackageSize(
       item && item.quantity,
@@ -518,6 +545,7 @@
       effectiveCycleDays: effectiveCycle,
       packageScale: scaleInfo.scale,
       packageBadge: formatPackageBadge(item),
+      baselineUnitLabel: formatBaselineUnit(item),
       estimatedDaysLeft: estimatedDaysLeft,
       daysUntilShort: daysUntilShort
     };
@@ -625,6 +653,7 @@
     computePackageScale: computePackageScale,
     computeEffectiveCycleDays: computeEffectiveCycleDays,
     computeActiveStapleState: computeActiveStapleState,
+    formatBaselineUnit: formatBaselineUnit,
     formatPackageBadge: formatPackageBadge,
     computeHsmmBelief: computeHsmmBelief,
     inferCycleDaysByName: inferCycleDaysByName,

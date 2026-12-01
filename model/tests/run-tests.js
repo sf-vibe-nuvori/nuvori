@@ -516,9 +516,13 @@ describe("Food Category Prior KB (food-priors.js) — 47종 외부 근거 기반
   assert(kk4.baseCycleDays < kk.baseCycleDays && kk4.baseCycleDays >= 1,
     "4인 가구 보정 감소 (" + kk4.baseCycleDays + ")");
 
-  // hsmm-engine.js 연동: 꼬들무 500g(기준 250g 대비 2배) 자동 스케일링
+  // hsmm-engine.js 연동: 꼬들무 500g(기준 250g 대비 2배) 자동 스케일링 + 기준 유닛 포맷
   var kkBig = NuvoriModel.computeEffectiveCycleDays({ name: "대림 선 꼬들무", categoryCode: "pickled_banchan", cycleDays: 12, quantity: 1, sizeValue: 500, sizeUnit: "g" });
   assert(kkBig > 12 && kkBig <= 24, "꼬들무 500g → 기준 250g 대비 유효 주기 확장 (got " + kkBig + ")");
+  assert(NuvoriModel.formatBaselineUnit({ name: "우유", categoryCode: "milk_fresh_dairy", sizeValue: 1.89, sizeUnit: "l" }) === "1L", "우유 1.89L 기준 유닛 → 1L");
+  assert(NuvoriModel.formatBaselineUnit({ name: "대림 선 꼬들무", categoryCode: "pickled_banchan", sizeValue: 500, sizeUnit: "g" }) === "250g", "꼬들무 500g 기준 유닛 → 250g");
+  assert(NuvoriModel.formatBaselineUnit({ name: "대림 선 꼬들무", categoryCode: "pickled_banchan", quantity: 4 }) === "1팩", "중량 미표기 꼬들무 4개 기준 유닛 → 1팩");
+  assert(NuvoriModel.formatBaselineUnit({ name: "계란", categoryCode: "eggs", sizeValue: 30, sizeUnit: "ea" }) === "12개", "계란 30구 기준 유닛 → 12개");
 
   // DB 마스터 오버라이드(applyRemoteCategoryPriors) + 익명 집계(n>=5) EB 블렌드 + 비정상 입력 거부
   var applyRes = fp.applyRemoteCategoryPriors([

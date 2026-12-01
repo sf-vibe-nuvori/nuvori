@@ -1993,13 +1993,16 @@
             }
             changed = true;
           }
-          if ((!item.baselineSizeAmount || !item.baselineSizeGroup) && prior.baselineSizeAmount && prior.baselineSizeGroup) {
+          var rc = window.NuvoriModel.countReceiptsForItem(item, rcptList);
+          if (
+            prior.baselineSizeAmount && prior.baselineSizeGroup &&
+            (!item.baselineSizeAmount || !item.baselineSizeGroup ||
+              (!item.cycleDaysManual && rc <= 1 && item.baselineSizeGroup === prior.baselineSizeGroup && Number(item.baselineSizeAmount) !== prior.baselineSizeAmount))
+          ) {
             item.baselineSizeAmount = prior.baselineSizeAmount;
             item.baselineSizeGroup = prior.baselineSizeGroup;
             changed = true;
           }
-
-          var rc = window.NuvoriModel.countReceiptsForItem(item, rcptList);
           if (!item.cycleDaysManual && rc <= 1 && Number(item.quantity) > 20) {
             // OCR이 중량(예: 200g/300g)을 quantity로 오인식한 과거 행 자동 보정
             item.quantity = 1;
@@ -3004,7 +3007,7 @@
         box.appendChild(metaRow);
 
         // Column header labels
-        var colHeader = el("div", "review-field-label", "품목명  |  수량  |  용량 · 단위  |  가격($)  |  소비주기(일)  |  삭제");
+        var colHeader = el("div", "review-field-label", "품목명  |  수량  |  용량 · 단위  |  가격($)  |  1유닛 주기(일)  |  삭제");
         box.appendChild(colHeader);
 
         // Editable item rows
@@ -3098,8 +3101,8 @@
               ? window.NuvoriModel.resolveFoodPrior({ name: it.name, categoryCode: it.categoryCode })
               : null;
             cycleIn.title = (initRowPrior && initRowPrior.categoryCode !== "other_grocery")
-              ? ("예상 소비주기(일) · " + initRowPrior.categoryLabelKo + " 기본 " + initRowPrior.baseCycleDays + "일 (개봉 상한 " + initRowPrior.openedShelfLifeDays + "일)")
-              : "예상 소비주기(일)";
+              ? ("기준 1유닛당 소비주기(일) · " + initRowPrior.categoryLabelKo + " 기본 " + initRowPrior.baseCycleDays + "일 (개봉 상한 " + initRowPrior.openedShelfLifeDays + "일)")
+              : "기준 1유닛당 예상 소비주기(일)";
             cycleIn.value = it.cycleDays || 7;
             cycleIn.addEventListener("input", function() {
               it.cycleDays = parseInt(cycleIn.value, 10) || 7;
@@ -3114,7 +3117,7 @@
                   it.storageLocation = livePrior.defaultStorage;
                   it.cycleDays = livePrior.baseCycleDays;
                   cycleIn.value = livePrior.baseCycleDays;
-                  cycleIn.title = "예상 소비주기(일) · " + livePrior.categoryLabelKo + " 기본 " + livePrior.baseCycleDays + "일 (개봉 상한 " + livePrior.openedShelfLifeDays + "일)";
+                  cycleIn.title = "기준 1유닛당 소비주기(일) · " + livePrior.categoryLabelKo + " 기본 " + livePrior.baseCycleDays + "일 (개봉 상한 " + livePrior.openedShelfLifeDays + "일)";
                 }
               }
             });
@@ -3934,8 +3937,13 @@
         for (var i = 0; i < rows.length; i++) {
           var item = rows[i].item;
           var ev = rows[i].ev;
-          var cycle = Math.max(1, Math.round(Number(rows[i].effectiveCycleDays) || Number(item.cycleDays) || 1));
-          var speedText = "약 " + cycle + "일마다";
+          var baseCyc = Math.max(1, Math.round(Number(ev.baseCycleDays) || Number(item.cycleDays) || 1));
+          var effCycle = Math.max(1, Math.round(Number(rows[i].effectiveCycleDays) || baseCyc));
+          var unitLabel = ev.baselineUnitLabel ||
+            ((window.NuvoriModel && typeof window.NuvoriModel.formatBaselineUnit === "function")
+              ? window.NuvoriModel.formatBaselineUnit(item)
+              : "1팩");
+          var speedText = "약 " + baseCyc + "일 / " + unitLabel;
           var remain = rows[i].estimatedDaysLeft;
           var stage = rows[i].stage;
 
@@ -3972,9 +3980,9 @@
                 ? (itemPrior.categoryLabelKo.split(" (")[0] + " 기준")
                 : "AI 초기 추정"));
           var scaleVal = Number(ev.packageScale) || 1;
-          var baseCyc = Math.max(1, Math.round(Number(ev.baseCycleDays) || Number(item.cycleDays) || 1));
-          var speedSubText = (Math.abs(scaleVal - 1.0) >= 0.05 && cycle !== baseCyc)
-            ? (baseSpeedText + " · 기본 " + baseCyc + "일 × " + scaleVal.toFixed(1) + "배" + (ev.packageBadge ? (" (" + ev.packageBadge + ")") : ""))
+          var purchaseDesc = ev.packageBadge || (Number(item.quantity) > 1 ? (item.quantity + "개") : "");
+          var speedSubText = (Math.abs(scaleVal - 1.0) >= 0.05 && effCycle !== baseCyc)
+            ? (baseSpeedText + " · 이번 구매 " + (purchaseDesc ? (purchaseDesc + " ") : "") + "(총 ~" + effCycle + "일분)")
             : baseSpeedText;
 
           var speedCell = el("div", "cons-cell-speed cons-speed");

@@ -280,18 +280,30 @@
     if (isNaN(boughtDay)) boughtDay = refDayOffset;
 
     var pkg = normalizeSizeFields(item.quantity, item.sizeValue, item.sizeUnit);
+    var categoryCode = sanitizeCategoryCode(item.categoryCode);
     var baseAmt = Number(item.baselineSizeAmount);
     var validBaseGroup = (item.baselineSizeGroup === "weight_g" || item.baselineSizeGroup === "volume_ml" || item.baselineSizeGroup === "count")
       ? item.baselineSizeGroup
       : null;
     var validBaseAmt = (validBaseGroup && isFinite(baseAmt) && baseAmt > 0) ? baseAmt : null;
-    if (!validBaseAmt && pkg.group && pkg.unitAmount !== null) {
-      validBaseGroup = pkg.group;
-      validBaseAmt = pkg.unitAmount;
+    if (!validBaseAmt) {
+      var fp = getFoodPriors();
+      var normPrior = (fp && typeof fp.resolveFoodPrior === "function")
+        ? fp.resolveFoodPrior({ name: name, categoryCode: categoryCode })
+        : null;
+      if (
+        normPrior && normPrior.baselineSizeAmount && normPrior.baselineSizeGroup &&
+        (!pkg.group || pkg.group === normPrior.baselineSizeGroup)
+      ) {
+        validBaseGroup = normPrior.baselineSizeGroup;
+        validBaseAmt = normPrior.baselineSizeAmount;
+      } else if (pkg.group && pkg.unitAmount !== null) {
+        validBaseGroup = pkg.group;
+        validBaseAmt = pkg.unitAmount;
+      }
     }
 
     var loc = VALID_LOCATIONS.indexOf(item.storageLocation) !== -1 ? item.storageLocation : "fridge";
-    var categoryCode = sanitizeCategoryCode(item.categoryCode);
 
     return {
       id: (typeof item.id === "string" && item.id) ? item.id : ("item_" + Date.now() + "_" + (index || 0)),

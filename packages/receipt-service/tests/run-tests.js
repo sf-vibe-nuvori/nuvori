@@ -153,6 +153,32 @@ async function runAll() {
       "신라면: instant_noodles_ramen / pantry");
     assert(manduItem && manduItem.categoryCode === "frozen_dumplings_meals" && manduItem.storageLocation === "freezer",
       "왕교자: frozen_dumplings_meals / freezer");
+
+    // 7) 고정 표준 유닛 정규화: 첫 구매가 우유 1.89L여도 기준량은 카테고리 표준 1000ml 유지 -> 유효주기 14일!
+    var dBigMilk = receiptService.createDraftFromOcr({
+      storeName: "Costco",
+      purchaseDate: "2026-11-16",
+      items: [{ name: "유기농 우유", price: 6.49, quantity: 1, sizeValue: 1.89, sizeUnit: "l", categoryCode: "milk_fresh_dairy", cycleDays: 8 }]
+    }, "2026-11-30");
+    var cBigMilk = receiptService.commitDraftToDomainState({ items: [], receipts: [] }, dBigMilk, {
+      model: model, storeLib: storeLib, todayIso: "2026-11-30", dayOffset: 0, nowMs: 5000
+    });
+    var bigMilkItem = cBigMilk.nextState.items[0];
+    assert(bigMilkItem.baselineSizeAmount === 1000 && bigMilkItem.baselineSizeGroup === "volume_ml",
+      "첫 구매 1.89L여도 기준 유닛은 카테고리 표준 1000ml 고정 (got " + bigMilkItem.baselineSizeAmount + ")");
+    assert(model.computeEffectiveCycleDays(bigMilkItem) === 14,
+      "1.89L 우유 유효 소비주기 = 14일 (got " + model.computeEffectiveCycleDays(bigMilkItem) + ")");
+    // 14일 뒤 재구매 시 1L 기준으로 정규화(14 / 1.72 ≈ 8.1)되어 기본 8일 유지!
+    var dBigMilk2 = receiptService.createDraftFromOcr({
+      storeName: "Costco",
+      purchaseDate: "2026-11-30",
+      items: [{ name: "유기농 우유", price: 6.49, quantity: 1, sizeValue: 1, sizeUnit: "l", categoryCode: "milk_fresh_dairy", cycleDays: 8 }]
+    }, "2026-11-30");
+    var cBigMilk2 = receiptService.commitDraftToDomainState(cBigMilk.nextState, dBigMilk2, {
+      model: model, storeLib: storeLib, todayIso: "2026-11-30", dayOffset: 0, nowMs: 5100
+    });
+    assert(cBigMilk2.nextState.items[0].cycleDays === 8,
+      "1.89L를 14일 만에 재구매해도 1L당 소비속도 8일 유지 (got " + cBigMilk2.nextState.items[0].cycleDays + ")");
   });
 
   // 6) 비동기 OCR 서비스 테스트
