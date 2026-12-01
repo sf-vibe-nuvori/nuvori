@@ -757,12 +757,12 @@
     .dz-icon { font-size: 28px; }
     .dz-title { font-size: var(--font-sub); font-weight: 700; }
 
-    /* ── 통합 인벤토리 테이블 (품목 · 소진 예상/상태 · 근거) ── */
+    /* ── 통합 인벤토리 테이블 (품목 · 최근 구매일 · 소진 예상/상태 · 근거) ── */
     .cons-section { display: flex; flex-direction: column; gap: 10px; }
     .cons-table { border: 1px solid var(--border); border-radius: 20px; overflow: hidden; background: var(--card); }
     .cons-row {
       display: grid;
-      grid-template-columns: minmax(0, 1.85fr) minmax(0, 0.75fr) minmax(0, 0.95fr);
+      grid-template-columns: minmax(0, 1.65fr) minmax(0, 0.85fr) minmax(0, 0.7fr) minmax(0, 0.9fr);
       align-items: center;
       gap: 10px;
       padding: 12px 18px;
@@ -777,6 +777,7 @@
     .cons-status-icon { flex-shrink: 0; font-size: 14px; line-height: 1; }
     .cons-name { font-size: var(--font-body); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .cons-sub, .cons-basis { font-size: var(--font-small); color: var(--muted-foreground); }
+    .cons-cell-date { font-size: var(--font-small); color: var(--muted-foreground); font-variant-numeric: tabular-nums; white-space: nowrap; }
     .cons-cell-basis { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 
     /* ── 🍳 레시피 ── */
@@ -833,8 +834,9 @@
       }
       .cons-row:last-child { border-bottom: 1px solid var(--border); }
       .cons-cell-basis-static { display: none; }
-      .cons-cell-basis { order: 3; grid-column: 1 / -1; justify-self: start; }
-      .cons-cell-out { order: 2; }
+      .cons-cell-out { order: 2; justify-self: end; }
+      .cons-cell-date { order: 3; justify-self: start; }
+      .cons-cell-basis { order: 4; justify-self: end; }
       .recipe-grid { grid-template-columns: 1fr; gap: 8px; }
       .recipe-card { flex-direction: row; align-items: center; border-radius: 16px; padding: 10px 12px; gap: 12px; }
       .recipe-photo { width: 40px; height: 40px; border-radius: var(--radius-sm); font-size: 22px; }
@@ -3884,7 +3886,7 @@
         var isFutureView = state.dayOffset > 0;
         var table = el("div", "cons-table");
         var head = el("div", "cons-row cons-th");
-        ["품목", isFutureView ? "상태" : "소진 예상", "근거"].forEach(function(h) {
+        ["품목", "최근 구매일", isFutureView ? "상태" : "소진 예상", "근거"].forEach(function(h) {
           head.appendChild(el("div", "", h));
         });
         table.appendChild(head);
@@ -3893,6 +3895,8 @@
           var item = rows[i].item;
           var ev = rows[i].ev;
           var remain = rows[i].estimatedDaysLeft;
+          var matchedReceipts = getReceiptsForItem(item, state.receipts);
+          var rc = matchedReceipts.length;
 
           var row = el("div", "cons-row");
 
@@ -3915,6 +3919,21 @@
           titleWrap.appendChild(el("div", "cons-sub", formatDaysAgo(item, ev.elapsed)));
           nameCell.appendChild(titleWrap);
           row.appendChild(nameCell);
+
+          // 가장 최근 구매한 날짜 (영수증 최신 구매일과 item.lastPurchaseDate 중 최신값)
+          var latestPurchaseDate = "";
+          if (!item.isManuallyAdded || rc > 0) {
+            if (typeof item.lastPurchaseDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(item.lastPurchaseDate)) {
+              latestPurchaseDate = item.lastPurchaseDate;
+            }
+            for (var mr = 0; mr < matchedReceipts.length; mr++) {
+              var rpDate = matchedReceipts[mr] && matchedReceipts[mr].purchaseDate;
+              if (typeof rpDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(rpDate) && rpDate > latestPurchaseDate) {
+                latestPurchaseDate = rpDate;
+              }
+            }
+          }
+          row.appendChild(el("div", "cons-cell-date", latestPurchaseDate || "—"));
 
           var outCell = el("div", "cons-cell-out");
           var outClass;
@@ -3939,8 +3958,6 @@
           outCell.appendChild(el("span", outClass, outText));
           row.appendChild(outCell);
 
-          var matchedReceipts = getReceiptsForItem(item, state.receipts);
-          var rc = matchedReceipts.length;
           var basisCell = el(
             "div",
             (rc > 0 || ev.isDormant) ? "cons-cell-basis cons-basis" : "cons-cell-basis cons-cell-basis-static cons-basis"
