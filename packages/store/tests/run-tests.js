@@ -140,6 +140,37 @@ function makeMockSupabase(opts) {
       if (op === "insert") {
         stats.inserts++;
         var ins = Array.isArray(payload) ? payload : [payload];
+        // 실제 PostgreSQL 0004 UNIQUE INDEX (user_id, client_item_key / client_receipt_key) 검증
+        var seenBatchKeys = {};
+        for (var ci = 0; ci < ins.length; ci++) {
+          var candRow = ins[ci];
+          if (table === "inventory_items" && candRow.client_item_key) {
+            var ik = candRow.user_id + "|" + candRow.client_item_key;
+            var dupItem = seenBatchKeys[ik] || db.inventory_items.some(function (r) {
+              return r.user_id === candRow.user_id && r.client_item_key === candRow.client_item_key;
+            });
+            if (dupItem) {
+              return Promise.resolve({
+                data: null,
+                error: { code: "23505", message: "duplicate key value violates unique constraint \"inventory_items_user_client_key_uidx\"" }
+              });
+            }
+            seenBatchKeys[ik] = true;
+          }
+          if (table === "receipts" && candRow.client_receipt_key) {
+            var rk = candRow.user_id + "|" + candRow.client_receipt_key;
+            var dupRcpt = seenBatchKeys[rk] || db.receipts.some(function (r) {
+              return r.user_id === candRow.user_id && r.client_receipt_key === candRow.client_receipt_key;
+            });
+            if (dupRcpt) {
+              return Promise.resolve({
+                data: null,
+                error: { code: "23505", message: "duplicate key value violates unique constraint \"receipts_user_client_key_uidx\"" }
+              });
+            }
+            seenBatchKeys[rk] = true;
+          }
+        }
         var createdList = ins.map(function (row) {
           var created = Object.assign({ id: "uuid_" + (seq++) }, JSON.parse(JSON.stringify(row)));
           db[table].push(created);
@@ -671,6 +702,30 @@ async function runAll() {
   await spStoreReload.onSessionChange(null, 0, "2026-12-10");
   assert(!spMem.getItem("nuvori_staple_prefs_v1") || spMem.getItem("nuvori_staple_prefs_v1") === "{}",
     "로그아웃 시 staple_prefs 캐시 안전 초기화");
+  console.log("  -> OK\n");
+
+  // 9) 중복 client_item_key / client_receipt_key 방어 및 연속 영수증 수정 동기화 (23505 차단)
+  console.log("SupabaseAdapter — 중복 client_key 방어 & 연속 영수증 수정 저장 안정성");
+  var dupMem = makeMemoryStorage();
+  var dupSb = makeMockSupabase({ schemaMissing: false });
+  var dupStore = storeLib.createStore({
+    storage: dupMem,
+    getSupabaseClient: function () { return dupSb; },
+    getSession: function () { return cleanSession; }
+  });
+  await dupStore.onSessionChange(cleanSession, 0, "2026-12-10");
+  var dupSave = await dupStore.saveSync({
+    items: [
+      { id: "same_key", name: "사과", price: 3.99, lastPurchaseDate: "2026-12-10", cycleDays: 12, boughtDay: 0 },
+      { id: "same_key", name: "우유", price: 4.50, lastPurchaseDate: "2026-12-05", cycleDays: 8, boughtDay: -5 }
+    ],
+    receipts: [
+      { id: "dup_rcpt", storeName: "H-Mart", purchaseDate: "2026-12-10", items: [{ id: "same_key", name: "사과", price: 3.99, quantity: 1, cycleDays: 12 }] },
+      { id: "dup_rcpt", storeName: "H-Mart", purchaseDate: "2026-12-10", items: [{ id: "same_key", name: "사과", price: 3.99, quantity: 1, cycleDays: 12 }] }
+    ]
+  }, { subMode: "receipt", recipeMode: "list", dayOffset: 0 }, "2026-12-10");
+  assert(dupSave.ok === true && dupSb._db.inventory_items.length === 1 && dupSb._db.receipts.length === 1,
+    "중복 client_item_key / client_receipt_key 입력 시 23505 오류 없이 안전 중복 제거 저장");
   console.log("  -> OK\n");
 
   console.log("========================================");

@@ -995,7 +995,16 @@
           });
         });
 
-        return Promise.all(itemPromises).then(function (itemRows) {
+        return Promise.all(itemPromises).then(function (rawItemRows) {
+        // client_item_key 중복 방어 (PostgreSQL 23505 unique_violation 원천 차단)
+        var itemRows = [];
+        var seenItemKeys = {};
+        for (var dr = 0; dr < rawItemRows.length; dr++) {
+          var keyStr = rawItemRows[dr] && rawItemRows[dr].client_item_key;
+          if (keyStr && seenItemKeys[keyStr]) continue;
+          if (keyStr) seenItemKeys[keyStr] = true;
+          itemRows.push(rawItemRows[dr]);
+        }
         var keepItemKeys = itemRows.map(function (r) { return r.client_item_key; });
         return ctx.client
           .from("inventory_items")
@@ -1024,6 +1033,13 @@
               }
             }
 
+            var staleIds = existingRows
+              .filter(function (row) {
+                var rowKey = row.client_item_key || row.id;
+                return keepItemKeys.indexOf(rowKey) === -1 && keepItemKeys.indexOf(row.id) === -1;
+              })
+              .map(function (row) { return row.id; });
+
             var writeChain = Promise.resolve();
             toUpdate.forEach(function (entry) {
               writeChain = writeChain.then(function () {
@@ -1038,6 +1054,19 @@
               });
             });
 
+            if (staleIds.length > 0) {
+              writeChain = writeChain.then(function () {
+                return ctx.client
+                  .from("inventory_items")
+                  .delete()
+                  .in("id", staleIds)
+                  .eq("user_id", ctx.userId)
+                  .then(function (delRes) {
+                    if (delRes && delRes.error) throw delRes.error;
+                  });
+              });
+            }
+
             if (toInsert.length > 0) {
               writeChain = writeChain.then(function () {
                 return ctx.client
@@ -1049,27 +1078,19 @@
               });
             }
 
-            return writeChain.then(function () {
-              var staleIds = existingRows
-                .filter(function (row) {
-                  var rowKey = row.client_item_key || row.id;
-                  return keepItemKeys.indexOf(rowKey) === -1 && keepItemKeys.indexOf(row.id) === -1;
-                })
-                .map(function (row) { return row.id; });
-              if (staleIds.length === 0) return null;
-              return ctx.client
-                .from("inventory_items")
-                .delete()
-                .in("id", staleIds)
-                .eq("user_id", ctx.userId)
-                .then(function (delRes) {
-                  if (delRes && delRes.error) throw delRes.error;
-                });
-            });
+            return writeChain;
           });
       }).then(function () {
-        // 2) Sync receipts + replace receipt_items lines
-        var keepReceiptKeys = normalized.receipts.map(function (r) { return r.id; });
+        // 2) Sync receipts + replace receipt_items lines (client_receipt_key 중복 방어)
+        var dedupReceipts = [];
+        var seenRcptKeys = {};
+        for (var rk = 0; rk < normalized.receipts.length; rk++) {
+          var rcObj = normalized.receipts[rk];
+          if (!rcObj || !rcObj.id || seenRcptKeys[rcObj.id]) continue;
+          seenRcptKeys[rcObj.id] = true;
+          dedupReceipts.push(rcObj);
+        }
+        var keepReceiptKeys = dedupReceipts.map(function (r) { return r.id; });
 
         return ctx.client
           .from("receipts")
@@ -1087,7 +1108,7 @@
             }
 
             var receiptChain = Promise.resolve();
-            normalized.receipts.forEach(function (rcpt) {
+            dedupReceipts.forEach(function (rcpt) {
               receiptChain = receiptChain.then(function () {
                 var totalAmount = rcpt.items.reduce(function (acc, it) { return acc + (Number(it.price) || 0); }, 0);
                 var safeTotal = clampNumeric(totalAmount, 99999999, 2);

@@ -434,170 +434,180 @@
     });
   }
 
-  // 순수 영수증 되돌리기(Revert) 트랜잭션
-  function revertReceiptFromDomainState(domainState, receiptId) {
-    var items = deepClone((domainState && domainState.items) || []);
-    var receipts = deepClone((domainState && domainState.receipts) || []);
-    var targetIdx = -1;
-    var targetReceipt = null;
+  function buildUsedItemIdMap(items) {
+    var used = {};
+    var list = Array.isArray(items) ? items : [];
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] && list[i].id) used[list[i].id] = true;
+    }
+    return used;
+  }
 
-    for (var i = 0; i < receipts.length; i++) {
-      if (receipts[i] && receipts[i].id === receiptId) {
-        targetIdx = i;
-        targetReceipt = receipts[i];
+  function generateUniqueItemId(preferredId, usedIds, nowMs, seq) {
+    if (preferredId && !usedIds[preferredId]) {
+      usedIds[preferredId] = true;
+      return preferredId;
+    }
+    var suffix = seq || 0;
+    var cand = "custom_" + nowMs + "_" + suffix;
+    while (usedIds[cand]) {
+      suffix++;
+      cand = "custom_" + nowMs + "_" + suffix;
+    }
+    usedIds[cand] = true;
+    return cand;
+  }
+
+  function receiptReferencesItem(receipt, item) {
+    if (!receipt || !item) return false;
+    if (Array.isArray(receipt.addedItemIds) && item.id && receipt.addedItemIds.indexOf(item.id) !== -1) {
+      return true;
+    }
+    if (receipt.prevItemMap && item.id && Object.prototype.hasOwnProperty.call(receipt.prevItemMap, item.id)) {
+      return true;
+    }
+    var lines = Array.isArray(receipt.items) ? receipt.items : [];
+    for (var i = 0; i < lines.length; i++) {
+      var ln = lines[i];
+      if (!ln) continue;
+      if ((ln.id && item.id && ln.id === item.id) || (ln.name && ln.name === item.name)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function snapshotItemUserPrefs(items, foodPriors) {
+    var byId = {};
+    var byNormKey = {};
+    var list = Array.isArray(items) ? items : [];
+    for (var i = 0; i < list.length; i++) {
+      var it = list[i];
+      if (!it) continue;
+      var entry = {
+        stapleOverride: (it.stapleOverride === "staple" || it.stapleOverride === "occasional") ? it.stapleOverride : null,
+        dismissed: Boolean(it.dismissed),
+        manualNeedToBuy: Boolean(it.manualNeedToBuy),
+        checkedForOrder: it.checkedForOrder !== false,
+        lastPurchaseDate: typeof it.lastPurchaseDate === "string" ? it.lastPurchaseDate : ""
+      };
+      if (it.id) byId[it.id] = entry;
+      var nk = (foodPriors && typeof foodPriors.computeNormalizationKey === "function")
+        ? foodPriors.computeNormalizationKey(it.name)
+        : String(it.name || "").toLowerCase().replace(/\s+/g, "");
+      if (nk && !byNormKey[nk]) byNormKey[nk] = entry;
+    }
+    return { byId: byId, byNormKey: byNormKey };
+  }
+
+  function restoreItemUserPrefs(items, prefs, foodPriors) {
+    if (!prefs) return;
+    var list = Array.isArray(items) ? items : [];
+    for (var i = 0; i < list.length; i++) {
+      var it = list[i];
+      if (!it) continue;
+      var nk = (foodPriors && typeof foodPriors.computeNormalizationKey === "function")
+        ? foodPriors.computeNormalizationKey(it.name)
+        : String(it.name || "").toLowerCase().replace(/\s+/g, "");
+      var p = (it.id && prefs.byId[it.id]) || (nk && prefs.byNormKey[nk]) || null;
+      if (!p) continue;
+      if (p.stapleOverride) {
+        it.stapleOverride = p.stapleOverride;
+      }
+      // 구매일이 더 최신으로 갱신되지 않은 기존 품목은 숨김/수동장보기/체크 상태를 유지한다.
+      if (!p.lastPurchaseDate || !it.lastPurchaseDate || it.lastPurchaseDate <= p.lastPurchaseDate) {
+        if (p.dismissed) it.dismissed = true;
+        if (p.manualNeedToBuy) it.manualNeedToBuy = true;
+        if (p.checkedForOrder === false) it.checkedForOrder = false;
+      }
+    }
+  }
+
+  function extractStandaloneBaseItems(allItems, allReceipts, excludedReceiptId) {
+    var items = Array.isArray(allItems) ? allItems : [];
+    var receipts = Array.isArray(allReceipts) ? allReceipts : [];
+    var baseItems = [];
+    var seenIds = {};
+
+    // 어떤 영수증에도 속하지 않는 수동 추가 품목은 그대로 보존한다.
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      if (!it) continue;
+      var referenced = false;
+      for (var r = 0; r < receipts.length; r++) {
+        if (receiptReferencesItem(receipts[r], it)) {
+          referenced = true;
+          break;
+        }
+      }
+      if (!referenced) {
+        baseItems.push(deepClone(it));
+        if (it.id) seenIds[it.id] = true;
+      }
+    }
+
+    // 어떤 영수증도 새로 생성(addedItemIds)하지 않았으나 prevItemMap에 스냅샷이 있는 기존 단독 품목 복원
+    var createdByAny = {};
+    for (var cr = 0; cr < receipts.length; cr++) {
+      var rec = receipts[cr];
+      if (!rec || rec.id === excludedReceiptId) continue;
+      var added = Array.isArray(rec.addedItemIds) ? rec.addedItemIds : [];
+      for (var a = 0; a < added.length; a++) {
+        createdByAny[added[a]] = true;
+      }
+    }
+    var targetRcpt = null;
+    for (var tr = 0; tr < receipts.length; tr++) {
+      if (receipts[tr] && receipts[tr].id === excludedReceiptId) {
+        targetRcpt = receipts[tr];
         break;
       }
     }
-    if (!targetReceipt) {
-      return { ok: false, revertedReceipt: null, nextState: { items: items, receipts: receipts } };
+    if (targetRcpt && targetRcpt.prevItemMap && typeof targetRcpt.prevItemMap === "object") {
+      var prevKeys = Object.keys(targetRcpt.prevItemMap);
+      for (var pk = 0; pk < prevKeys.length; pk++) {
+        var pid = prevKeys[pk];
+        if (createdByAny[pid] || seenIds[pid]) continue;
+        // 다른 어떤 영수증의 addedItemIds에도 없다면 영수증 이전부터 존재하던 단독 품목이다.
+        var snap = targetRcpt.prevItemMap[pid];
+        var createdByTarget = Array.isArray(targetRcpt.addedItemIds) && targetRcpt.addedItemIds.indexOf(pid) !== -1;
+        if (snap && !createdByTarget) {
+          var referencedByOther = false;
+          for (var or = 0; or < receipts.length; or++) {
+            if (!receipts[or] || receipts[or].id === excludedReceiptId) continue;
+            if (receiptReferencesItem(receipts[or], snap)) {
+              referencedByOther = true;
+              break;
+            }
+          }
+          if (!referencedByOther) {
+            baseItems.push(deepClone(snap));
+            seenIds[pid] = true;
+          }
+        }
+      }
     }
 
-    var addedIds = Array.isArray(targetReceipt.addedItemIds) ? targetReceipt.addedItemIds : [];
-    var prevMap = targetReceipt.prevItemMap || {};
-    var receiptItemNames = (targetReceipt.items || []).map(function (it) { return it.name; });
-
-    var nextItems = [];
-    for (var j = 0; j < items.length; j++) {
-      var item = items[j];
-      if (addedIds.indexOf(item.id) !== -1) {
-        continue;
-      }
-      if (prevMap[item.id]) {
-        nextItems.push(deepClone(prevMap[item.id]));
-        continue;
-      }
-      if (
-        addedIds.length === 0 &&
-        Object.keys(prevMap).length === 0 &&
-        receiptItemNames.indexOf(item.name) !== -1 &&
-        (!item.lastPurchaseDate || item.lastPurchaseDate === targetReceipt.purchaseDate)
-      ) {
-        continue;
-      }
-      nextItems.push(item);
-    }
-
-    receipts.splice(targetIdx, 1);
-    return {
-      ok: true,
-      revertedReceipt: targetReceipt,
-      nextState: { items: nextItems, receipts: receipts }
-    };
+    return baseItems;
   }
 
-  // 순수 영수증 확정(Commit) 트랜잭션 — quantity/size 반영 + EB 소비주기 학습 정상 실행
-  function commitDraftToDomainState(domainState, draft, options) {
-    if (!draft) {
-      return { ok: false, errorCode: "NO_DRAFT", message: "등록할 영수증 초안이 없습니다." };
-    }
-    var opts = options || {};
-    var model = opts.model || getModel();
-    var storeLib = opts.storeLib || getStoreLib();
-    var todayIso = (typeof opts.todayIso === "string" && ISO_DATE_RE.test(opts.todayIso)) ? opts.todayIso : getTodayIso();
-    var dayOffset = typeof opts.dayOffset === "number" ? opts.dayOffset : 0;
-    var nowMs = typeof opts.nowMs === "number" ? opts.nowMs : Date.now();
+  function applyReceiptToWorkingState(workingItems, workingReceipts, spec, ctx) {
+    var model = ctx.model;
+    var storeLib = ctx.storeLib;
+    var foodPriors = ctx.foodPriors;
+    var todayIso = ctx.todayIso;
+    var dayOffset = ctx.dayOffset;
+    var nowMs = ctx.nowMs;
+    var usedIds = ctx.usedIds || buildUsedItemIdMap(workingItems);
 
-    var storeName = String(draft.storeName || "마트").trim() || "마트";
-    var purchaseDate = (typeof draft.purchaseDate === "string" && ISO_DATE_RE.test(draft.purchaseDate.trim()))
-      ? draft.purchaseDate.trim()
+    var storeName = String((spec && spec.storeName) || "마트").trim() || "마트";
+    var purchaseDate = (spec && typeof spec.purchaseDate === "string" && ISO_DATE_RE.test(spec.purchaseDate.trim()))
+      ? spec.purchaseDate.trim()
       : todayIso;
-
     var daysAgo = (model && typeof model.daysBetweenIso === "function")
       ? model.daysBetweenIso(purchaseDate, todayIso)
       : 0;
     var computedBoughtDay = dayOffset - daysAgo;
-
-    var rawItems = Array.isArray(draft.items) ? draft.items : [];
-    var validItems = [];
-    for (var k = 0; k < rawItems.length; k++) {
-      var cand = rawItems[k];
-      var trimmedName = String((cand && cand.name) || "").trim();
-      if (trimmedName && !isNonGroceryNoise(trimmedName)) {
-        validItems.push(normalizeDraftItem(cand, model));
-      }
-    }
-
-    if (validItems.length === 0) {
-      return {
-        ok: false,
-        errorCode: "EMPTY_ITEMS",
-        message: "⚠️ 최소 1개 이상의 유효한 식료품 품목명을 입력해 주세요."
-      };
-    }
-
-    var workingItems = deepClone((domainState && domainState.items) || []);
-    var workingReceipts = deepClone((domainState && domainState.receipts) || []);
-    var isEditingExisting = Boolean(draft.editingReceiptId);
-    var foodPriors = opts.foodPriors || getFoodPriors();
-
-    var revertedReceipt = null;
-    if (!isEditingExisting) {
-      var targetStoreKey = (foodPriors && typeof foodPriors.computeStoreKey === "function")
-        ? foodPriors.computeStoreKey(storeName)
-        : storeName.toLowerCase();
-      var candTotal = validItems.reduce(function (acc, it) { return acc + (Number(it.price) || 0); }, 0);
-      var candKeys = {};
-      var candKeyCount = 0;
-      for (var ck = 0; ck < validItems.length; ck++) {
-        var nk = (foodPriors && typeof foodPriors.computeNormalizationKey === "function")
-          ? foodPriors.computeNormalizationKey(validItems[ck].name)
-          : validItems[ck].name.toLowerCase().replace(/\s+/g, "");
-        if (nk && !candKeys[nk]) {
-          candKeys[nk] = true;
-          candKeyCount++;
-        }
-      }
-
-      for (var d = 0; d < workingReceipts.length; d++) {
-        var existing = workingReceipts[d];
-        var existingStoreKey = existing
-          ? ((foodPriors && typeof foodPriors.computeStoreKey === "function")
-              ? foodPriors.computeStoreKey(existing.storeName)
-              : String(existing.storeName || "").toLowerCase())
-          : "";
-        if (
-          !existing ||
-          existingStoreKey !== targetStoreKey ||
-          String(existing.purchaseDate) !== purchaseDate
-        ) {
-          continue;
-        }
-        // 같은 날 같은 마트에서 별도 결제한 서로 다른 영수증(예: 한 사진에 같은 마트 영수증 2장)은
-        // 허용하되, 품목이 절반 이상 겹치거나 건수·합계금액이 같으면 중복 영수증으로 차단한다.
-        var exItems = Array.isArray(existing.items) ? existing.items : [];
-        var exTotal = exItems.reduce(function (acc, it) { return acc + (Number(it && it.price) || 0); }, 0);
-        var exKeys = {};
-        var exKeyCount = 0;
-        var overlapCount = 0;
-        for (var ek = 0; ek < exItems.length; ek++) {
-          var exName = exItems[ek] && (exItems[ek].name || exItems[ek].rawName);
-          if (!exName) continue;
-          var enk = (foodPriors && typeof foodPriors.computeNormalizationKey === "function")
-            ? foodPriors.computeNormalizationKey(exName)
-            : String(exName).toLowerCase().replace(/\s+/g, "");
-          if (enk && !exKeys[enk]) {
-            exKeys[enk] = true;
-            exKeyCount++;
-            if (candKeys[enk]) overlapCount++;
-          }
-        }
-        var minKeyCount = Math.min(candKeyCount, exKeyCount);
-        var overlapRatio = minKeyCount > 0 ? (overlapCount / minKeyCount) : 0;
-        var sameShapeAndTotal = (exItems.length === validItems.length && Math.abs(exTotal - candTotal) < 0.05);
-        if (overlapRatio >= 0.5 || sameShapeAndTotal) {
-          return {
-            ok: false,
-            errorCode: "DUPLICATE_RECEIPT",
-            message: "⚠️ [" + storeName + " · " + purchaseDate + "] 영수증이 이미 등록되어 있습니다. 저장된 내역에서 '✏️ 수정'을 이용해 주세요."
-          };
-        }
-      }
-    } else {
-      var reverted = revertReceiptFromDomainState({ items: workingItems, receipts: workingReceipts }, draft.editingReceiptId);
-      revertedReceipt = reverted.revertedReceipt || null;
-      workingItems = reverted.nextState.items;
-      workingReceipts = reverted.nextState.receipts;
-    }
 
     var aliasMap = (foodPriors && typeof foodPriors.buildAliasMapFromReceipts === "function")
       ? foodPriors.buildAliasMapFromReceipts(workingReceipts, workingItems)
@@ -606,9 +616,10 @@
     var addedItemIds = [];
     var prevItemMap = {};
     var committedReceiptItems = [];
+    var lines = Array.isArray(spec.items) ? spec.items : [];
 
-    for (var i = 0; i < validItems.length; i++) {
-      var n = validItems[i];
+    for (var i = 0; i < lines.length; i++) {
+      var n = lines[i];
       var found = null;
       if (!n.skipAutoMatch) {
         if (foodPriors && typeof foodPriors.findMatchingInventoryItem === "function") {
@@ -699,7 +710,8 @@
         found.checkedForOrder = true;
         found.dismissed = false;
       } else {
-        var newId = n.id || ("custom_" + nowMs + "_" + i);
+        // 기존 workingItems와 절대 충돌하지 않는 고유 client_item_key 생성 (Supabase 23505 방지)
+        var newId = generateUniqueItemId(n.id, usedIds, nowMs, i);
         resolvedItemId = newId;
         resolvedDisplayName = n.name;
         addedItemIds.push(newId);
@@ -748,7 +760,7 @@
         });
       }
 
-      committedReceiptItems.push({
+      var lineOut = {
         id: resolvedItemId,
         name: resolvedDisplayName,
         rawName: n.rawName || n.name,
@@ -759,34 +771,423 @@
         categoryCode: n.categoryCode || (found ? found.categoryCode : null) || null,
         cycleDays: n.cycleDays,
         cycleDaysManual: Boolean(n.cycleDaysManual)
-      });
+      };
+      if (n.skipAutoMatch) lineOut.skipAutoMatch = true;
+      committedReceiptItems.push(lineOut);
     }
 
-    var preservedImagePath = (typeof draft.imagePath === "string" && draft.imagePath.trim())
-      ? draft.imagePath.trim()
-      : ((revertedReceipt && typeof revertedReceipt.imagePath === "string" && revertedReceipt.imagePath) ? revertedReceipt.imagePath : null);
-
     var newReceipt = {
-      id: draft.editingReceiptId || ("rcpt_" + nowMs),
+      id: (spec && spec.id) ? spec.id : ("rcpt_" + nowMs),
       remoteId: null,
       storeName: storeName,
       purchaseDate: purchaseDate,
-      imagePath: preservedImagePath,
+      imagePath: (spec && typeof spec.imagePath === "string" && spec.imagePath.trim()) ? spec.imagePath.trim() : null,
       addedItemIds: addedItemIds,
       prevItemMap: prevItemMap,
       items: committedReceiptItems
     };
     workingReceipts.unshift(newReceipt);
+    return newReceipt;
+  }
+
+  function sanitizeEditedDraftItems(validItems, oldReceipt, oldItems, foodPriors, model) {
+    var oldItemById = {};
+    var iList = Array.isArray(oldItems) ? oldItems : [];
+    for (var i = 0; i < iList.length; i++) {
+      if (iList[i] && iList[i].id) oldItemById[iList[i].id] = iList[i];
+    }
+    var oldLineById = {};
+    var oldLines = (oldReceipt && Array.isArray(oldReceipt.items)) ? oldReceipt.items : [];
+    for (var j = 0; j < oldLines.length; j++) {
+      if (oldLines[j] && oldLines[j].id) oldLineById[oldLines[j].id] = oldLines[j];
+    }
+
+    for (var k = 0; k < validItems.length; k++) {
+      var n = validItems[k];
+      if (!n || !n.id) continue;
+      var refObj = oldItemById[n.id] || oldLineById[n.id] || null;
+      var refName = refObj && refObj.name ? String(refObj.name).trim() : "";
+      if (!refName) continue;
+
+      var normNew = (foodPriors && typeof foodPriors.computeNormalizationKey === "function")
+        ? foodPriors.computeNormalizationKey(n.name)
+        : n.name.toLowerCase().replace(/\s+/g, "");
+      var normRef = (foodPriors && typeof foodPriors.computeNormalizationKey === "function")
+        ? foodPriors.computeNormalizationKey(refName)
+        : refName.toLowerCase().replace(/\s+/g, "");
+      var hasConflict = (foodPriors && typeof foodPriors.hasVariantConflict === "function")
+        ? foodPriors.hasVariantConflict(n.name, refName)
+        : false;
+
+      // 사용자가 기존 영수증 수정 중 품목명을 다른 품목으로 고친 경우,
+      // 예전 item.id·categoryCode를 비워 새 품목으로 정확히 재매칭/생성한다.
+      if ((normNew && normRef && normNew !== normRef) || hasConflict) {
+        n.id = "";
+        n.matchedItemId = null;
+        n.matchedItemName = null;
+        if (model && typeof model.resolveFoodPrior === "function") {
+          var freshPrior = model.resolveFoodPrior({ name: n.name });
+          if (freshPrior) {
+            n.categoryCode = freshPrior.categoryCode;
+            n.stapleTier = freshPrior.stapleTier;
+            if (!n.cycleDaysManual && freshPrior.categoryCode !== "other_grocery") {
+              n.storageLocation = freshPrior.defaultStorage;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  function replayReceiptsChronologically(baseItems, receiptSpecs, prefs, ctx) {
+    var indexed = receiptSpecs.map(function (spec, idx) {
+      return { spec: spec, origIdx: idx };
+    });
+    // 오래된 구매일자 순으로 리플레이 (동일 날짜는 기존 저장 순서의 역순, 즉 먼저 등록된 것부터)
+    indexed.sort(function (a, b) {
+      var da = typeof (a.spec && a.spec.purchaseDate) === "string" ? a.spec.purchaseDate.trim() : "";
+      var db = typeof (b.spec && b.spec.purchaseDate) === "string" ? b.spec.purchaseDate.trim() : "";
+      if (da !== db) return da.localeCompare(db);
+      return b.origIdx - a.origIdx;
+    });
+
+    var replayItems = deepClone(baseItems || []);
+    var replayReceipts = [];
+    var usedIds = buildUsedItemIdMap(replayItems);
+
+    for (var i = 0; i < indexed.length; i++) {
+      var sp = indexed[i].spec;
+      applyReceiptToWorkingState(replayItems, replayReceipts, sp, {
+        model: ctx.model,
+        storeLib: ctx.storeLib,
+        foodPriors: ctx.foodPriors,
+        todayIso: ctx.todayIso,
+        dayOffset: ctx.dayOffset,
+        nowMs: ctx.nowMs + i * 100,
+        usedIds: usedIds
+      });
+    }
+
+    restoreItemUserPrefs(replayItems, prefs, ctx.foodPriors);
+    return { items: replayItems, receipts: replayReceipts };
+  }
+
+  // 순수 영수증 되돌리기(Revert) 트랜잭션
+  function revertReceiptFromDomainState(domainState, receiptId, options) {
+    var items = deepClone((domainState && domainState.items) || []);
+    var receipts = deepClone((domainState && domainState.receipts) || []);
+    var targetIdx = -1;
+    var targetReceipt = null;
+
+    for (var i = 0; i < receipts.length; i++) {
+      if (receipts[i] && receipts[i].id === receiptId) {
+        targetIdx = i;
+        targetReceipt = receipts[i];
+        break;
+      }
+    }
+    if (!targetReceipt) {
+      return { ok: false, revertedReceipt: null, nextState: { items: items, receipts: receipts } };
+    }
+
+    var opts = options || {};
+    var model = opts.model || getModel();
+    var storeLib = opts.storeLib || getStoreLib();
+    var foodPriors = opts.foodPriors || getFoodPriors();
+    var todayIso = (typeof opts.todayIso === "string" && ISO_DATE_RE.test(opts.todayIso)) ? opts.todayIso : getTodayIso();
+    var dayOffset = typeof opts.dayOffset === "number" ? opts.dayOffset : 0;
+    var nowMs = typeof opts.nowMs === "number" ? opts.nowMs : Date.now();
+
+    var remainingReceipts = receipts.filter(function (r) { return r && r.id !== receiptId; });
+    var addedIds = Array.isArray(targetReceipt.addedItemIds) ? targetReceipt.addedItemIds : [];
+    var needsChronologicalReplay = false;
+    if (remainingReceipts.length > 0) {
+      for (var rr = 0; rr < remainingReceipts.length; rr++) {
+        var other = remainingReceipts[rr];
+        if (!other) continue;
+        // 과거 영수증을 삭제할 때 이후 영수증이 같은 품목을 참조하고 있으면 시간순 재구성으로 데이터 유실 방지
+        var sharesAdded = addedIds.some(function (aid) {
+          return receiptReferencesItem(other, { id: aid, name: "" });
+        });
+        if (sharesAdded || (other.purchaseDate && targetReceipt.purchaseDate && other.purchaseDate > targetReceipt.purchaseDate)) {
+          needsChronologicalReplay = true;
+          break;
+        }
+      }
+    }
+
+    if (needsChronologicalReplay) {
+      var prefs = snapshotItemUserPrefs(items, foodPriors);
+      var baseItems = extractStandaloneBaseItems(items, receipts, receiptId);
+      var specs = remainingReceipts.map(function (r) {
+        var rAdded = Array.isArray(r.addedItemIds) ? r.addedItemIds : [];
+        var normalizedLines = (Array.isArray(r.items) ? r.items : []).map(function (ln) {
+          var norm = normalizeDraftItem(ln, model);
+          if (ln && ln.skipAutoMatch) norm.skipAutoMatch = true;
+          else if (norm.id && rAdded.indexOf(norm.id) !== -1 && r.prevItemMap && !r.prevItemMap[norm.id]) {
+            // 기존에 독립 생성된 품목의 별도 ID는 재구성 시 임의 병합을 막지 않되 고유성 유지
+          }
+          return norm;
+        });
+        return {
+          id: r.id,
+          storeName: r.storeName,
+          purchaseDate: r.purchaseDate,
+          imagePath: r.imagePath || null,
+          items: normalizedLines
+        };
+      });
+      var replayed = replayReceiptsChronologically(baseItems, specs, prefs, {
+        model: model,
+        storeLib: storeLib,
+        foodPriors: foodPriors,
+        todayIso: todayIso,
+        dayOffset: dayOffset,
+        nowMs: nowMs
+      });
+      return {
+        ok: true,
+        revertedReceipt: targetReceipt,
+        nextState: replayed
+      };
+    }
+
+    var prevMap = targetReceipt.prevItemMap || {};
+    var receiptItemNames = (targetReceipt.items || []).map(function (it) { return it.name; });
+
+    var nextItems = [];
+    for (var j = 0; j < items.length; j++) {
+      var item = items[j];
+      if (addedIds.indexOf(item.id) !== -1) {
+        continue;
+      }
+      if (prevMap[item.id]) {
+        nextItems.push(deepClone(prevMap[item.id]));
+        continue;
+      }
+      if (
+        addedIds.length === 0 &&
+        Object.keys(prevMap).length === 0 &&
+        receiptItemNames.indexOf(item.name) !== -1 &&
+        (!item.lastPurchaseDate || item.lastPurchaseDate === targetReceipt.purchaseDate)
+      ) {
+        continue;
+      }
+      nextItems.push(item);
+    }
+
+    receipts.splice(targetIdx, 1);
+    return {
+      ok: true,
+      revertedReceipt: targetReceipt,
+      nextState: { items: nextItems, receipts: receipts }
+    };
+  }
+
+  // 순수 영수증 확정(Commit) 트랜잭션 — quantity/size 반영 + EB 소비주기 학습 정상 실행
+  function commitDraftToDomainState(domainState, draft, options) {
+    if (!draft) {
+      return { ok: false, errorCode: "NO_DRAFT", message: "등록할 영수증 초안이 없습니다." };
+    }
+    var opts = options || {};
+    var model = opts.model || getModel();
+    var storeLib = opts.storeLib || getStoreLib();
+    var todayIso = (typeof opts.todayIso === "string" && ISO_DATE_RE.test(opts.todayIso)) ? opts.todayIso : getTodayIso();
+    var dayOffset = typeof opts.dayOffset === "number" ? opts.dayOffset : 0;
+    var nowMs = typeof opts.nowMs === "number" ? opts.nowMs : Date.now();
+
+    var storeName = String(draft.storeName || "마트").trim() || "마트";
+    var purchaseDate = (typeof draft.purchaseDate === "string" && ISO_DATE_RE.test(draft.purchaseDate.trim()))
+      ? draft.purchaseDate.trim()
+      : todayIso;
+
+    var rawItems = Array.isArray(draft.items) ? draft.items : [];
+    var validItems = [];
+    for (var k = 0; k < rawItems.length; k++) {
+      var cand = rawItems[k];
+      var trimmedName = String((cand && cand.name) || "").trim();
+      if (trimmedName && !isNonGroceryNoise(trimmedName)) {
+        validItems.push(normalizeDraftItem(cand, model));
+      }
+    }
+
+    if (validItems.length === 0) {
+      return {
+        ok: false,
+        errorCode: "EMPTY_ITEMS",
+        message: "⚠️ 최소 1개 이상의 유효한 식료품 품목명을 입력해 주세요."
+      };
+    }
+
+    var workingItems = deepClone((domainState && domainState.items) || []);
+    var workingReceipts = deepClone((domainState && domainState.receipts) || []);
+    var isEditingExisting = Boolean(draft.editingReceiptId);
+    var foodPriors = opts.foodPriors || getFoodPriors();
+
+    if (!isEditingExisting) {
+      var targetStoreKey = (foodPriors && typeof foodPriors.computeStoreKey === "function")
+        ? foodPriors.computeStoreKey(storeName)
+        : storeName.toLowerCase();
+      var candTotal = validItems.reduce(function (acc, it) { return acc + (Number(it.price) || 0); }, 0);
+      var candKeys = {};
+      var candKeyCount = 0;
+      for (var ck = 0; ck < validItems.length; ck++) {
+        var nk = (foodPriors && typeof foodPriors.computeNormalizationKey === "function")
+          ? foodPriors.computeNormalizationKey(validItems[ck].name)
+          : validItems[ck].name.toLowerCase().replace(/\s+/g, "");
+        if (nk && !candKeys[nk]) {
+          candKeys[nk] = true;
+          candKeyCount++;
+        }
+      }
+
+      for (var d = 0; d < workingReceipts.length; d++) {
+        var existing = workingReceipts[d];
+        var existingStoreKey = existing
+          ? ((foodPriors && typeof foodPriors.computeStoreKey === "function")
+              ? foodPriors.computeStoreKey(existing.storeName)
+              : String(existing.storeName || "").toLowerCase())
+          : "";
+        if (
+          !existing ||
+          existingStoreKey !== targetStoreKey ||
+          String(existing.purchaseDate) !== purchaseDate
+        ) {
+          continue;
+        }
+        // 같은 날 같은 마트에서 별도 결제한 서로 다른 영수증(예: 한 사진에 같은 마트 영수증 2장)은
+        // 허용하되, 품목이 절반 이상 겹치거나 건수·합계금액이 같으면 중복 영수증으로 차단한다.
+        var exItems = Array.isArray(existing.items) ? existing.items : [];
+        var exTotal = exItems.reduce(function (acc, it) { return acc + (Number(it && it.price) || 0); }, 0);
+        var exKeys = {};
+        var exKeyCount = 0;
+        var overlapCount = 0;
+        for (var ek = 0; ek < exItems.length; ek++) {
+          var exName = exItems[ek] && (exItems[ek].name || exItems[ek].rawName);
+          if (!exName) continue;
+          var enk = (foodPriors && typeof foodPriors.computeNormalizationKey === "function")
+            ? foodPriors.computeNormalizationKey(exName)
+            : String(exName).toLowerCase().replace(/\s+/g, "");
+          if (enk && !exKeys[enk]) {
+            exKeys[enk] = true;
+            exKeyCount++;
+            if (candKeys[enk]) overlapCount++;
+          }
+        }
+        var minKeyCount = Math.min(candKeyCount, exKeyCount);
+        var overlapRatio = minKeyCount > 0 ? (overlapCount / minKeyCount) : 0;
+        var sameShapeAndTotal = (exItems.length === validItems.length && Math.abs(exTotal - candTotal) < 0.05);
+        if (overlapRatio >= 0.5 || sameShapeAndTotal) {
+          return {
+            ok: false,
+            errorCode: "DUPLICATE_RECEIPT",
+            message: "⚠️ [" + storeName + " · " + purchaseDate + "] 영수증이 이미 등록되어 있습니다. 저장된 내역에서 '✏️ 수정'을 이용해 주세요."
+          };
+        }
+      }
+
+      var addedReceipt = applyReceiptToWorkingState(workingItems, workingReceipts, {
+        id: "rcpt_" + nowMs,
+        storeName: storeName,
+        purchaseDate: purchaseDate,
+        imagePath: (typeof draft.imagePath === "string" && draft.imagePath.trim()) ? draft.imagePath.trim() : null,
+        items: validItems
+      }, {
+        model: model,
+        storeLib: storeLib,
+        foodPriors: foodPriors,
+        todayIso: todayIso,
+        dayOffset: dayOffset,
+        nowMs: nowMs,
+        usedIds: buildUsedItemIdMap(workingItems)
+      });
+
+      return {
+        ok: true,
+        wasEditing: false,
+        itemCount: validItems.length,
+        receipt: addedReceipt,
+        nextState: { items: workingItems, receipts: workingReceipts },
+        message: "✓ [" + storeName + " · " + purchaseDate + "] " + validItems.length + "개 품목 확인 및 DB 등록 완료!"
+      };
+    }
+
+    // 기존 영수증 수정: 시간순 리플레이로 이후 영수증의 구매일·EB 학습·상비 설정·고유 item.id를 무손실 보존한다.
+    var oldReceipt = null;
+    for (var ri = 0; ri < workingReceipts.length; ri++) {
+      if (workingReceipts[ri] && workingReceipts[ri].id === draft.editingReceiptId) {
+        oldReceipt = workingReceipts[ri];
+        break;
+      }
+    }
+
+    var preservedImagePath = (typeof draft.imagePath === "string" && draft.imagePath.trim())
+      ? draft.imagePath.trim()
+      : ((oldReceipt && typeof oldReceipt.imagePath === "string" && oldReceipt.imagePath) ? oldReceipt.imagePath : null);
+
+    var userPrefs = snapshotItemUserPrefs(workingItems, foodPriors);
+    var baseItems = extractStandaloneBaseItems(workingItems, workingReceipts, draft.editingReceiptId);
+    sanitizeEditedDraftItems(validItems, oldReceipt, workingItems, foodPriors, model);
+
+    var editedSpec = {
+      id: draft.editingReceiptId,
+      storeName: storeName,
+      purchaseDate: purchaseDate,
+      imagePath: preservedImagePath,
+      items: validItems
+    };
+
+    var receiptSpecs = [];
+    var replaced = false;
+    for (var s = 0; s < workingReceipts.length; s++) {
+      var rec = workingReceipts[s];
+      if (!rec) continue;
+      if (rec.id === draft.editingReceiptId) {
+        receiptSpecs.push(editedSpec);
+        replaced = true;
+      } else {
+        var normLines = (Array.isArray(rec.items) ? rec.items : []).map(function (ln) {
+          var norm = normalizeDraftItem(ln, model);
+          if (ln && ln.skipAutoMatch) norm.skipAutoMatch = true;
+          return norm;
+        });
+        receiptSpecs.push({
+          id: rec.id,
+          storeName: rec.storeName,
+          purchaseDate: rec.purchaseDate,
+          imagePath: rec.imagePath || null,
+          items: normLines
+        });
+      }
+    }
+    if (!replaced) {
+      receiptSpecs.unshift(editedSpec);
+    }
+
+    var replayedState = replayReceiptsChronologically(baseItems, receiptSpecs, userPrefs, {
+      model: model,
+      storeLib: storeLib,
+      foodPriors: foodPriors,
+      todayIso: todayIso,
+      dayOffset: dayOffset,
+      nowMs: nowMs
+    });
+
+    var editedResultReceipt = null;
+    for (var er = 0; er < replayedState.receipts.length; er++) {
+      if (replayedState.receipts[er] && replayedState.receipts[er].id === draft.editingReceiptId) {
+        editedResultReceipt = replayedState.receipts[er];
+        break;
+      }
+    }
 
     return {
       ok: true,
-      wasEditing: isEditingExisting,
+      wasEditing: true,
       itemCount: validItems.length,
-      receipt: newReceipt,
-      nextState: { items: workingItems, receipts: workingReceipts },
-      message: isEditingExisting
-        ? ("✓ [" + storeName + " · " + purchaseDate + "] 영수증 수정사항이 인벤토리 DB에 반영되었습니다!")
-        : ("✓ [" + storeName + " · " + purchaseDate + "] " + validItems.length + "개 품목 확인 및 DB 등록 완료!")
+      receipt: editedResultReceipt || editedSpec,
+      nextState: replayedState,
+      message: "✓ [" + storeName + " · " + purchaseDate + "] 영수증 수정사항이 인벤토리 DB에 반영되었습니다!"
     };
   }
 

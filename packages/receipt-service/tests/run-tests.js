@@ -379,6 +379,97 @@ async function runAll() {
   assert(mixedBatch.nextState.receipts.length === 3, "총 3건 영수증 저장 완료");
   console.log("  -> " + (failed === bf ? "OK" : "FAIL") + " (" + (passed - bp) + " assertions)\n");
 
+  // 8) 기존 영수증 연속 수정(과거/최신) + 품목명 변경 시 중복 ID 방지 + 이후 영수증/상비설정 보존 + 과거 영수증 삭제
+  describe("기존 영수증 연속 수정·품목명 변경·과거 영수증 삭제 무손실 리플레이", function () {
+    var todayEdit = "2026-12-10";
+    var sEdit = { items: [], receipts: [] };
+
+    // 영수증 1 (2026-11-20): 우유, 계란
+    var ed1 = receiptService.createDraftFromOcr({
+      storeName: "H-Mart",
+      purchaseDate: "2026-11-20",
+      items: [
+        { name: "우유", price: 4.50, quantity: 1, sizeValue: 1, sizeUnit: "l", cycleDays: 8 },
+        { name: "계란", price: 5.50, quantity: 1, sizeValue: 12, sizeUnit: "ea", cycleDays: 12 }
+      ]
+    }, todayEdit, { existingItems: sEdit.items, receipts: sEdit.receipts });
+    var ec1 = receiptService.commitDraftToDomainState(sEdit, ed1, { model: model, storeLib: storeLib, todayIso: todayEdit, dayOffset: 0, nowMs: 8000 });
+    sEdit = ec1.nextState;
+
+    // 영수증 2 (2026-12-05): 우유(재구매), 마스카포네 치즈
+    var ed2 = receiptService.createDraftFromOcr({
+      storeName: "Trader Joe's",
+      purchaseDate: "2026-12-05",
+      items: [
+        { name: "우유", price: 4.99, quantity: 2, sizeValue: 1, sizeUnit: "l", cycleDays: 8 },
+        { name: "마스카포네 치즈", price: 5.99, quantity: 1, sizeValue: 8, sizeUnit: "oz", cycleDays: 21 }
+      ]
+    }, todayEdit, { existingItems: sEdit.items, receipts: sEdit.receipts });
+    var ec2 = receiptService.commitDraftToDomainState(sEdit, ed2, { model: model, storeLib: storeLib, todayIso: todayEdit, dayOffset: 0, nowMs: 8100 });
+    sEdit = ec2.nextState;
+
+    // 사용자 상비 고정 설정
+    var eggBefore = sEdit.items.find(function (x) { return x.name === "계란"; });
+    eggBefore.stapleOverride = "staple";
+
+    // 8a) 과거 영수증(R1, 11-20) 수정 → 최신 영수증(R2, 12-05)의 우유 구매일·수량·EB 주기 및 계란 stapleOverride·영수증 정렬 유지!
+    var r1Orig = sEdit.receipts.find(function (r) { return r.id === ec1.receipt.id; });
+    var editR1Draft = receiptService.createDraftFromOcr({
+      editingReceiptId: r1Orig.id,
+      storeName: "H-Mart Cupertino",
+      purchaseDate: r1Orig.purchaseDate,
+      items: JSON.parse(JSON.stringify(r1Orig.items))
+    }, todayEdit, { existingItems: sEdit.items, receipts: sEdit.receipts });
+    editR1Draft.items[1].price = 6.25;
+    var afterEditR1 = receiptService.commitDraftToDomainState(sEdit, editR1Draft, { model: model, storeLib: storeLib, todayIso: todayEdit, dayOffset: 0, nowMs: 8200 });
+    assert(afterEditR1.ok === true && afterEditR1.wasEditing === true, "과거 영수증 수정 성공");
+    var milkAfterR1 = afterEditR1.nextState.items.find(function (x) { return x.name === "우유"; });
+    var eggAfterR1 = afterEditR1.nextState.items.find(function (x) { return x.name === "계란"; });
+    assert(milkAfterR1 && milkAfterR1.lastPurchaseDate === "2026-12-05" && milkAfterR1.quantity === 2 && milkAfterR1.lastStore === "Trader Joe's",
+      "과거 영수증 수정 후에도 최신 영수증(12-05)의 우유 날짜·수량·상점 유지");
+    assert(eggAfterR1 && eggAfterR1.price === 6.25 && eggAfterR1.stapleOverride === "staple",
+      "과거 영수증 가격 수정 반영 + 계란 stapleOverride='staple' 보존");
+    assert(afterEditR1.nextState.receipts[0].purchaseDate === "2026-12-05" && afterEditR1.nextState.receipts[1].purchaseDate === "2026-11-20",
+      "영수증 목록 최신 날짜순 유지");
+
+    // 8b) 연속으로 두 번째 영수증(R2, 12-05) 수정하며 공유 품목 '우유' → '사과'로 이름 변경 → 중복 client_item_key 없이 정상 분리!
+    var r2Next = afterEditR1.nextState.receipts.find(function (r) { return r.id === ec2.receipt.id; });
+    var editR2Draft = receiptService.createDraftFromOcr({
+      editingReceiptId: r2Next.id,
+      storeName: r2Next.storeName,
+      purchaseDate: r2Next.purchaseDate,
+      items: JSON.parse(JSON.stringify(r2Next.items))
+    }, todayEdit, { existingItems: afterEditR1.nextState.items, receipts: afterEditR1.nextState.receipts });
+    editR2Draft.items[0].name = "사과"; // 원래 '우유'(R1과 동일 id)였음
+    var afterEditR2 = receiptService.commitDraftToDomainState(afterEditR1.nextState, editR2Draft, { model: model, storeLib: storeLib, todayIso: todayEdit, dayOffset: 0, nowMs: 8300 });
+    assert(afterEditR2.ok === true, "연속 두 번째 영수증 수정 성공");
+    var idsAfterR2 = afterEditR2.nextState.items.map(function (x) { return x.id; });
+    var uniqueIdSet = {};
+    var hasDupId = false;
+    for (var ui = 0; ui < idsAfterR2.length; ui++) {
+      if (uniqueIdSet[idsAfterR2[ui]]) hasDupId = true;
+      uniqueIdSet[idsAfterR2[ui]] = true;
+    }
+    assert(!hasDupId, "공유 품목 이름 변경 후 중복 item.id(client_item_key) 발생 안 함");
+    var appleItem = afterEditR2.nextState.items.find(function (x) { return x.name === "사과"; });
+    var milkStillFromR1 = afterEditR2.nextState.items.find(function (x) { return x.name === "우유"; });
+    assert(Boolean(appleItem) && appleItem.lastPurchaseDate === "2026-12-05" && appleItem.categoryCode === "hard_fruit",
+      "이름 변경된 '사과' 신규 품목(hard_fruit) 정상 반영");
+    assert(Boolean(milkStillFromR1) && milkStillFromR1.lastPurchaseDate === "2026-11-20" && milkStillFromR1.id !== appleItem.id,
+      "R1의 기존 '우유'는 고유 ID를 유지한 채 안전 보존");
+
+    // 8c) 과거 영수증(R1)을 삭제(Revert)해도 최신 영수증(R2)의 공유 품목은 살아남음!
+    var revOld = receiptService.revertReceiptFromDomainState(afterEditR1.nextState, ec1.receipt.id, {
+      model: model, storeLib: storeLib, todayIso: todayEdit, dayOffset: 0, nowMs: 8400
+    });
+    assert(revOld.ok === true && revOld.nextState.receipts.length === 1, "과거 영수증 삭제 성공");
+    var milkSurvived = revOld.nextState.items.find(function (x) { return x.name === "우유"; });
+    assert(Boolean(milkSurvived) && milkSurvived.lastPurchaseDate === "2026-12-05",
+      "과거 영수증 삭제 후에도 최신 영수증의 '우유' 유지 (사라지지 않음)");
+    assert(!revOld.nextState.items.some(function (x) { return x.name === "계란"; }),
+      "과거 영수증에만 있던 '계란'은 정상 제거");
+  });
+
   console.log("========================================");
   console.log("총 " + (passed + failed) + " assertions — 통과 " + passed + ", 실패 " + failed);
   if (failed > 0) process.exit(1);
