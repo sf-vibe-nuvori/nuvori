@@ -358,6 +358,26 @@
       flex-wrap: wrap;
       gap: 8px;
     }
+    .review-receipt-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .review-receipt-tab {
+      padding: 6px 12px;
+      border-radius: var(--radius-pill);
+      font-size: var(--font-small);
+      font-weight: 600;
+      background: var(--card);
+      border: 1px solid var(--border);
+      color: var(--muted-foreground);
+    }
+    .review-receipt-tab.active {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: var(--on-primary);
+      font-weight: 700;
+    }
     .review-meta-row {
       display: grid;
       grid-template-columns: 1fr 1fr;
@@ -1753,9 +1773,9 @@
           <div id="subview-receipt" class="hidden">
             <label class="upload-box">
               <span style="font-size: 34px;">📷</span>
-              <span id="upload-status-title" style="font-size: 15px; font-weight: 700;">영수증 사진 찍기 / 파일 올리기</span>
-              <span id="upload-status-sub" class="sub">사진을 올리면 아래에서 품목을 확인·수정한 뒤 등록할 수 있습니다</span>
-              <input id="file-upload" type="file" accept="image/*" capture="environment" style="display: none;" />
+              <span id="upload-status-title" style="font-size: 15px; font-weight: 700;">영수증 사진 찍기 / 앨범에서 올리기</span>
+              <span id="upload-status-sub" class="sub">카메라 촬영 또는 앨범/파일에서 선택 · 한 사진에 영수증이 여러 장 있어도 따로 인식해요</span>
+              <input id="file-upload" type="file" accept="image/*" style="display: none;" />
             </label>
 
             <!-- 📝 영수증 등록 전 확인 및 수정 (Review & Edit Staging Panel) -->
@@ -2124,7 +2144,8 @@
           dayOffset: 0,
           items: domain.items,
           receipts: domain.receipts,
-          pendingReceipt: null     // Staged receipt waiting for user review/edit before DB commit
+          pendingReceipts: [],     // Staged receipt draft(s) waiting for user review/edit before DB commit
+          activePendingIndex: 0
         };
       }
 
@@ -2159,6 +2180,7 @@
 
       var state = loadInitialState();
       var lastUploadedBase64 = "";
+      var lastUploadedSharedImagePath = null;
       var toastTimer = null;
       var receiptViewer = null;
       var receiptViewerLastFocus = null;
@@ -2869,12 +2891,30 @@
       // ====================================================================
       // 영수증 스테이징 · 확정 · 되돌리기 (packages/receipt-service 위임)
       // ====================================================================
+      function getActivePendingReceipt() {
+        if (!Array.isArray(state.pendingReceipts) || state.pendingReceipts.length === 0) return null;
+        if (state.activePendingIndex < 0 || state.activePendingIndex >= state.pendingReceipts.length) {
+          state.activePendingIndex = 0;
+        }
+        return state.pendingReceipts[state.activePendingIndex] || null;
+      }
+
+      function clearPendingReceipts() {
+        state.pendingReceipts = [];
+        state.activePendingIndex = 0;
+        lastUploadedBase64 = "";
+        lastUploadedSharedImagePath = null;
+      }
+
       function openReceiptReviewEditor(draftReceipt) {
-        state.pendingReceipt = window.NuvoriReceiptService.createDraftFromOcr(
+        var built = window.NuvoriReceiptService.createDraftFromOcr(
           draftReceipt,
           getTodayIso(),
           { existingItems: state.items, receipts: state.receipts }
         );
+        state.pendingReceipts = [built];
+        state.activePendingIndex = 0;
+        lastUploadedSharedImagePath = null;
         state.activeTab = "inventory";
         state.subMode = "receipt";
         renderAll();
@@ -2889,7 +2929,13 @@
         state.items = res.nextState.items;
         state.receipts = res.nextState.receipts;
         if (res.revertedReceipt && res.revertedReceipt.imagePath) {
-          inventoryStore.deleteReceiptImage(res.revertedReceipt.imagePath);
+          // 한 사진에서 분리 등록된 다른 영수증이 동일 이미지를 참조 중이면 삭제하지 않는다.
+          var stillReferenced = state.receipts.some(function(r) {
+            return r && r.imagePath === res.revertedReceipt.imagePath;
+          });
+          if (!stillReferenced) {
+            inventoryStore.deleteReceiptImage(res.revertedReceipt.imagePath);
+          }
         }
         persistDomainState();
         if (!silent) {
@@ -2899,41 +2945,41 @@
         return true;
       }
 
-      function commitStagedReceiptToDB() {
-        var res = window.NuvoriReceiptService.commitDraftToDomainState(
-          { items: state.items, receipts: state.receipts },
-          state.pendingReceipt,
-          { todayIso: getTodayIso(), dayOffset: state.dayOffset }
-        );
-        if (!res.ok) {
-          if (res.message) showToast(res.message);
+      function attachImageAndPersistReceipts(committedIds, base64ToUpload, existingSharedPath, baseMessage, keepSharedCache) {
+        var idSet = {};
+        for (var i = 0; i < committedIds.length; i++) {
+          if (committedIds[i]) idSet[committedIds[i]] = true;
+        }
+
+        function applyImagePathToCommitted(imgPath) {
+          if (!imgPath) return;
+          for (var j = 0; j < state.receipts.length; j++) {
+            if (state.receipts[j] && idSet[state.receipts[j].id]) {
+              state.receipts[j].imagePath = imgPath;
+            }
+          }
+          renderReceiptDbLog();
+        }
+
+        if (existingSharedPath) {
+          applyImagePathToCommitted(existingSharedPath);
+          showToast(baseMessage);
+          persistDomainState({ silentError: true }).then(function(saveRes) {
+            if (saveRes && !saveRes.ok) {
+              showToast("⚠️ 클라우드(Supabase) 저장에 실패했어요. 이 기기에는 임시 저장되었습니다.", 5000);
+            }
+          });
           return;
         }
-        var base64ToUpload = (!res.wasEditing && lastUploadedBase64) ? lastUploadedBase64 : "";
-        lastUploadedBase64 = "";
-        var committedReceiptId = res.receipt && res.receipt.id;
 
-        state.items = res.nextState.items;
-        state.receipts = res.nextState.receipts;
-        state.pendingReceipt = null;
-        if (!res.wasEditing) {
-          state.dayOffset = 0;
-        }
-        state.activeTab = "inventory";
-        state.subMode = "inventory";
-        renderAll();
-
-        if (base64ToUpload && hasActiveAuthSession()) {
-          showToast(res.message + " (영수증 사진 업로드 중...)");
-          inventoryStore.uploadReceiptImage(committedReceiptId, base64ToUpload).then(function(upRes) {
+        if (base64ToUpload && committedIds.length > 0 && hasActiveAuthSession()) {
+          showToast(baseMessage + " (영수증 사진 업로드 중...)");
+          inventoryStore.uploadReceiptImage(committedIds[0], base64ToUpload).then(function(upRes) {
             if (upRes && upRes.ok && upRes.imagePath) {
-              for (var i = 0; i < state.receipts.length; i++) {
-                if (state.receipts[i].id === committedReceiptId) {
-                  state.receipts[i].imagePath = upRes.imagePath;
-                  break;
-                }
+              if (keepSharedCache) {
+                lastUploadedSharedImagePath = upRes.imagePath;
               }
-              renderReceiptDbLog();
+              applyImagePathToCommitted(upRes.imagePath);
             }
             return persistDomainState({ silentError: true }).then(function(saveRes) {
               if (saveRes && !saveRes.ok) {
@@ -2952,7 +2998,7 @@
           return;
         }
 
-        showToast(res.message);
+        showToast(baseMessage);
         persistDomainState({ silentError: true }).then(function(saveRes) {
           if (saveRes && !saveRes.ok) {
             showToast("⚠️ 클라우드(Supabase) 저장에 실패했어요. 이 기기에는 임시 저장되었습니다.", 5000);
@@ -2960,18 +3006,137 @@
         });
       }
 
+      function refreshRemainingDraftMatches() {
+        if (!Array.isArray(state.pendingReceipts) || state.pendingReceipts.length === 0) return;
+        for (var i = 0; i < state.pendingReceipts.length; i++) {
+          var d = state.pendingReceipts[i];
+          if (!d || d.editingReceiptId) continue;
+          state.pendingReceipts[i] = window.NuvoriReceiptService.createDraftFromOcr(
+            d,
+            getTodayIso(),
+            { existingItems: state.items, receipts: state.receipts }
+          );
+        }
+      }
+
+      function commitStagedReceiptToDB() {
+        var activeDraft = getActivePendingReceipt();
+        if (!activeDraft) return;
+        var res = window.NuvoriReceiptService.commitDraftToDomainState(
+          { items: state.items, receipts: state.receipts },
+          activeDraft,
+          { todayIso: getTodayIso(), dayOffset: state.dayOffset }
+        );
+        if (!res.ok) {
+          if (res.message) showToast(res.message);
+          return;
+        }
+        var committedReceiptId = res.receipt && res.receipt.id;
+        state.items = res.nextState.items;
+        state.receipts = res.nextState.receipts;
+        state.pendingReceipts.splice(state.activePendingIndex, 1);
+        if (state.activePendingIndex >= state.pendingReceipts.length) {
+          state.activePendingIndex = Math.max(0, state.pendingReceipts.length - 1);
+        }
+
+        var hasMorePending = state.pendingReceipts.length > 0;
+        var base64ToUpload = (!res.wasEditing && lastUploadedBase64) ? lastUploadedBase64 : "";
+        var sharedPath = !res.wasEditing ? lastUploadedSharedImagePath : null;
+
+        if (hasMorePending) {
+          refreshRemainingDraftMatches();
+          state.activeTab = "inventory";
+          state.subMode = "receipt";
+        } else {
+          lastUploadedBase64 = "";
+          lastUploadedSharedImagePath = null;
+          if (!res.wasEditing) {
+            state.dayOffset = 0;
+          }
+          state.activeTab = "inventory";
+          state.subMode = "inventory";
+        }
+        renderAll();
+
+        var toastMsg = hasMorePending
+          ? (res.message + " (남은 영수증 " + state.pendingReceipts.length + "장 확인 중)")
+          : res.message;
+        attachImageAndPersistReceipts(
+          committedReceiptId ? [committedReceiptId] : [],
+          base64ToUpload,
+          sharedPath,
+          toastMsg,
+          hasMorePending
+        );
+      }
+
+      function commitAllStagedReceiptsToDB() {
+        if (!Array.isArray(state.pendingReceipts) || state.pendingReceipts.length === 0) return;
+        if (state.pendingReceipts.length === 1) {
+          commitStagedReceiptToDB();
+          return;
+        }
+        var res = window.NuvoriReceiptService.commitDraftsToDomainState(
+          { items: state.items, receipts: state.receipts },
+          state.pendingReceipts,
+          { todayIso: getTodayIso(), dayOffset: state.dayOffset }
+        );
+        if (!res.ok) {
+          if (res.failedDrafts && res.failedDrafts.length > 0) {
+            state.activePendingIndex = res.failedDrafts[0].origIdx || 0;
+          }
+          showToast(res.message);
+          renderAll();
+          return;
+        }
+
+        var committedIds = (res.committedReceipts || []).map(function(r) { return r && r.id; }).filter(Boolean);
+        var remainingDrafts = (res.failedDrafts || []).map(function(f) { return f.draft; });
+        var hasMorePending = remainingDrafts.length > 0;
+        var base64ToUpload = lastUploadedBase64 || "";
+        var sharedPath = lastUploadedSharedImagePath || null;
+
+        state.items = res.nextState.items;
+        state.receipts = res.nextState.receipts;
+        state.pendingReceipts = remainingDrafts;
+        state.activePendingIndex = 0;
+
+        if (hasMorePending) {
+          refreshRemainingDraftMatches();
+          state.activeTab = "inventory";
+          state.subMode = "receipt";
+        } else {
+          lastUploadedBase64 = "";
+          lastUploadedSharedImagePath = null;
+          state.dayOffset = 0;
+          state.activeTab = "inventory";
+          state.subMode = "inventory";
+        }
+        renderAll();
+
+        attachImageAndPersistReceipts(
+          committedIds,
+          base64ToUpload,
+          sharedPath,
+          res.message,
+          hasMorePending
+        );
+      }
+
       function renderReceiptReviewEditor() {
         var container = document.getElementById("receipt-review-container");
         if (!container) return;
         container.replaceChildren();
 
-        var pending = state.pendingReceipt;
+        var pendingList = Array.isArray(state.pendingReceipts) ? state.pendingReceipts : [];
+        var pending = getActivePendingReceipt();
         if (!pending) {
           container.classList.add("hidden");
           return;
         }
         container.classList.remove("hidden");
 
+        var isMulti = pendingList.length > 1;
         var box = el("div", "review-staging-box");
 
         var titleRow = el("div", "review-header-title");
@@ -2981,18 +3146,65 @@
             "",
             pending.editingReceiptId
               ? "✏️ 등록된 영수증 다시 수정하기"
-              : "📝 영수증 인식 결과 확인 및 수정 (DB 등록 전)"
+              : (isMulti
+                  ? ("📝 영수증 " + pendingList.length + "장 인식됨 (" + (state.activePendingIndex + 1) + " / " + pendingList.length + " 확인 중)")
+                  : "📝 영수증 인식 결과 확인 및 수정 (DB 등록 전)")
           )
         );
-        var cancelTopBtn = el("button", "btn-sm", "✕ 닫기");
+        var topActions = el("div", "btn-group");
+        if (isMulti && !pending.editingReceiptId) {
+          var dropOneBtn = el("button", "btn-sm", "이 영수증 제외");
+          dropOneBtn.type = "button";
+          dropOneBtn.addEventListener("click", function() {
+            state.pendingReceipts.splice(state.activePendingIndex, 1);
+            if (state.activePendingIndex >= state.pendingReceipts.length) {
+              state.activePendingIndex = Math.max(0, state.pendingReceipts.length - 1);
+            }
+            if (state.pendingReceipts.length === 0) clearPendingReceipts();
+            renderReceiptReviewEditor();
+          });
+          topActions.appendChild(dropOneBtn);
+        }
+        var cancelTopBtn = el("button", "btn-sm", isMulti ? "✕ 전체 닫기" : "✕ 닫기");
         cancelTopBtn.type = "button";
         cancelTopBtn.addEventListener("click", function() {
-          state.pendingReceipt = null;
-          lastUploadedBase64 = "";
+          clearPendingReceipts();
           renderReceiptReviewEditor();
         });
-        titleRow.appendChild(cancelTopBtn);
+        topActions.appendChild(cancelTopBtn);
+        titleRow.appendChild(topActions);
         box.appendChild(titleRow);
+
+        var activeTabBtnEl = null;
+        function formatReceiptTabLabel(tabIdx, rec) {
+          var shortDate = formatShortMonthDay(rec.purchaseDate);
+          return "🧾 " + (tabIdx + 1) + ". " + (rec.storeName || "마트") +
+            (shortDate ? (" · " + shortDate) : "") +
+            " (" + ((rec.items && rec.items.length) || 0) + ")";
+        }
+
+        if (isMulti) {
+          var tabsBar = el("div", "review-receipt-tabs");
+          tabsBar.setAttribute("role", "tablist");
+          tabsBar.setAttribute("aria-label", "인식된 영수증 목록");
+          for (var ti = 0; ti < pendingList.length; ti++) {
+            (function(tabIdx) {
+              var rec = pendingList[tabIdx];
+              var isAct = tabIdx === state.activePendingIndex;
+              var tabBtn = el("button", isAct ? "review-receipt-tab active" : "review-receipt-tab", formatReceiptTabLabel(tabIdx, rec));
+              tabBtn.type = "button";
+              tabBtn.setAttribute("role", "tab");
+              tabBtn.setAttribute("aria-selected", isAct ? "true" : "false");
+              tabBtn.addEventListener("click", function() {
+                state.activePendingIndex = tabIdx;
+                renderReceiptReviewEditor();
+              });
+              if (isAct) activeTabBtnEl = tabBtn;
+              tabsBar.appendChild(tabBtn);
+            })(ti);
+          }
+          box.appendChild(tabsBar);
+        }
 
         if (pending.note) {
           box.appendChild(el("div", "sub", pending.note));
@@ -3001,7 +3213,9 @@
             el(
               "div",
               "sub",
-              "잘못 파싱된 품목명·금액·소비주기를 수정하거나 불필요한 행을 [✕]로 지운 뒤 아래 [✅ 인벤토리 DB에 등록]을 눌러주세요."
+              isMulti
+                ? "위 탭에서 각 영수증을 확인·수정한 뒤 [✅ 전체 " + pendingList.length + "장 한 번에 DB 등록]을 눌러주세요."
+                : "잘못 파싱된 품목명·금액·소비주기를 수정하거나 불필요한 행을 [✕]로 지운 뒤 아래 [✅ 인벤토리 DB에 등록]을 눌러주세요."
             )
           );
         }
@@ -3055,6 +3269,7 @@
         storeInput.value = pending.storeName;
         storeInput.addEventListener("input", function() {
           pending.storeName = storeInput.value;
+          if (activeTabBtnEl) activeTabBtnEl.textContent = formatReceiptTabLabel(state.activePendingIndex, pending);
         });
         storeCol.appendChild(storeInput);
         metaRow.appendChild(storeCol);
@@ -3067,6 +3282,7 @@
         dateInput.value = pending.purchaseDate;
         dateInput.addEventListener("change", function() {
           pending.purchaseDate = dateInput.value;
+          if (activeTabBtnEl) activeTabBtnEl.textContent = formatReceiptTabLabel(state.activePendingIndex, pending);
         });
         dateCol.appendChild(dateInput);
         metaRow.appendChild(dateCol);
@@ -3331,32 +3547,47 @@
           revertBtn.type = "button";
           revertBtn.addEventListener("click", function() {
             var targetId = pending.editingReceiptId;
-            state.pendingReceipt = null;
+            clearPendingReceipts();
             revertReceiptFromDB(targetId, false);
           });
           rightBtns.appendChild(revertBtn);
         } else {
-          var cancelBtn = el("button", "btn-sm", "등록 취소");
+          var cancelBtn = el("button", "btn-sm", isMulti ? "전체 취소" : "등록 취소");
           cancelBtn.type = "button";
           cancelBtn.addEventListener("click", function() {
-            state.pendingReceipt = null;
-            lastUploadedBase64 = "";
+            clearPendingReceipts();
             renderReceiptReviewEditor();
             showToast("영수증 등록이 취소되었습니다.");
           });
           rightBtns.appendChild(cancelBtn);
         }
 
-        var commitBtn = el(
-          "button",
-          "btn-order btn-sm",
-          pending.editingReceiptId ? "✅ 수정사항 DB 반영" : "✅ 확인 완료 · 인벤토리 DB 등록"
-        );
-        commitBtn.type = "button";
-        commitBtn.addEventListener("click", function() {
-          commitStagedReceiptToDB();
-        });
-        rightBtns.appendChild(commitBtn);
+        if (isMulti && !pending.editingReceiptId) {
+          var commitOneBtn = el("button", "btn-sm", "✅ 이 영수증만 등록");
+          commitOneBtn.type = "button";
+          commitOneBtn.addEventListener("click", function() {
+            commitStagedReceiptToDB();
+          });
+          rightBtns.appendChild(commitOneBtn);
+
+          var commitAllBtn = el("button", "btn-order btn-sm", "✅ 전체 " + pendingList.length + "장 한 번에 DB 등록");
+          commitAllBtn.type = "button";
+          commitAllBtn.addEventListener("click", function() {
+            commitAllStagedReceiptsToDB();
+          });
+          rightBtns.appendChild(commitAllBtn);
+        } else {
+          var commitBtn = el(
+            "button",
+            "btn-order btn-sm",
+            pending.editingReceiptId ? "✅ 수정사항 DB 반영" : "✅ 확인 완료 · 인벤토리 DB 등록"
+          );
+          commitBtn.type = "button";
+          commitBtn.addEventListener("click", function() {
+            commitStagedReceiptToDB();
+          });
+          rightBtns.appendChild(commitBtn);
+        }
 
         actionRow.appendChild(rightBtns);
         box.appendChild(actionRow);
@@ -4943,20 +5174,29 @@
 
       function applyReceiptParseResult(result) {
         setUploadStatus(
-          "영수증 사진 찍기 / 파일 올리기",
-          "사진을 올리면 아래에서 품목을 확인·수정한 뒤 등록할 수 있습니다"
+          "영수증 사진 찍기 / 앨범에서 올리기",
+          "카메라 촬영 또는 앨범/파일에서 선택 · 한 사진에 영수증이 여러 장 있어도 따로 인식해요"
         );
+        lastUploadedSharedImagePath = null;
         if (result && result.base64Jpeg) {
           lastUploadedBase64 = result.base64Jpeg;
         }
+        var parsedDrafts = (result && Array.isArray(result.drafts) && result.drafts.length > 0)
+          ? result.drafts
+          : ((result && result.draft) ? [result.draft] : []);
         if (result && result.ok) {
-          showToast("🔍 영수증 " + result.itemCount + "개 품목 인식 완료! 내용을 확인·수정한 뒤 등록을 눌러주세요.");
+          if (parsedDrafts.length > 1) {
+            showToast("🔍 영수증 " + parsedDrafts.length + "장 (총 " + result.itemCount + "개 품목) 따로 인식 완료! 각 탭을 확인한 뒤 한 번에 등록할 수 있어요.");
+          } else {
+            showToast("🔍 영수증 " + result.itemCount + "개 품목 인식 완료! 내용을 확인·수정한 뒤 등록을 눌러주세요.");
+          }
         } else if (result && result.status === "invalid_receipt") {
           showToast("⚠️ 자동 인식 제외: " + result.reason + " (필요 시 아래에서 직접 수정·추가 가능)");
         } else if (result && result.status === "error") {
           showToast("⚠️ 영수증 자동 파싱 오류(" + result.errorMessage + ") — 아래 확인 창에서 직접 수정하거나 다시 파싱할 수 있습니다.");
         }
-        state.pendingReceipt = result.draft;
+        state.pendingReceipts = parsedDrafts;
+        state.activePendingIndex = 0;
         state.activeTab = "inventory";
         state.subMode = "receipt";
         renderAll();
@@ -5049,9 +5289,8 @@
 
           state.items = [];
           state.receipts = [];
-          state.pendingReceipt = null;
+          clearPendingReceipts();
           state.dayOffset = 0;
-          lastUploadedBase64 = "";
           clearSignedUrlCache();
           hideReceiptHoverCard();
           closeReceiptImageViewer();

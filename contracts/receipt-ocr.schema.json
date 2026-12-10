@@ -7,57 +7,78 @@
   "properties": {
     "isValidGroceryReceipt": {
       "type": "boolean",
-      "description": "식료품 영수증이 아니면 false (이때 items는 빈 배열)"
+      "description": "식료품 영수증이 하나도 없으면 false (이때 items 및 receipts는 빈 배열)"
     },
     "reason": {
       "type": "string",
       "description": "isValidGroceryReceipt=false일 때 사용자에게 보여줄 짧은 한국어 사유. 정상이면 빈 문자열"
     },
-    "storeName": { "type": "string", "description": "영수증에 인쇄된 상점명 (예: Trader Joe's, H-Mart)" },
-    "purchaseDate": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "description": "구매일자 YYYY-MM-DD" },
+    "storeName": { "type": "string", "description": "첫 번째 영수증에 인쇄된 상점명 (하위호환, 예: Trader Joe's, H-Mart)" },
+    "purchaseDate": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "description": "첫 번째 영수증 구매일자 YYYY-MM-DD (하위호환)" },
     "items": {
       "type": "array",
+      "description": "첫 번째 영수증의 품목 목록 (하위호환)",
+      "items": { "$ref": "#/$defs/receiptItem" }
+    },
+    "receipts": {
+      "type": "array",
+      "maxItems": 10,
+      "description": "한 장의 이미지에서 인식된 개별 식료품 영수증 배열 (1~10장). 각 영수증은 독립적인 상점명·구매일자·품목 목록을 가진다.",
       "items": {
         "type": "object",
-        "required": ["name", "price", "cycleDays"],
+        "required": ["storeName", "purchaseDate", "items"],
         "properties": {
-          "name": { "type": "string", "description": "인벤토리 표시용 품목명 (기초·신선 식재료는 짧은 정규화명, 가공식품·반찬은 용량/POS 코드를 뺀 제품명)" },
-          "rawName": {
-            "type": ["string", "null"],
-            "default": null,
-            "description": "영수증에 실제 인쇄된 원문 품목명 (별칭 캐시 및 영수증 근거 기록용)"
-          },
-          "matchedItemId": {
-            "type": ["string", "null"],
-            "default": null,
-            "description": "기존 인벤토리 품목 중 동일 식재료/제품으로 검증 매칭된 ID (Hard Veto 통과 시)"
-          },
-          "price": { "type": "number", "minimum": 0, "description": "최종 금액 (USD, 원화는 1350으로 나눈 환산값)" },
-          "quantity": { "type": "integer", "minimum": 1, "default": 1, "description": "구매 수량(팩/개수, 기본 1)" },
-          "sizeValue": {
-            "type": ["number", "null"],
-            "minimum": 0,
-            "default": null,
-            "description": "1개당 용량/중량 수치 (예: 16, 1.89, 500). 영수증에 표기가 없으면 null"
-          },
-          "sizeUnit": {
-            "type": ["string", "null"],
-            "enum": ["g", "kg", "oz", "lb", "ml", "l", "fl_oz", "gal", "ea", "pack", "bunch", null],
-            "default": null,
-            "description": "1개당 용량/중량 표준 단위. 영수증에 표기가 없으면 null"
-          },
-          "cycleDays": { "type": "integer", "minimum": 1, "description": "일반 가정 소비주기 일수 (food-priors.js Prior KB 기반 결정론적 산출)" },
-          "categoryCode": {
-            "type": ["string", "null"],
-            "default": null,
-            "description": "표준 식료품 카테고리 코드 (public.food_categories.code / model/food-priors.js 47종 중 하나)"
-          },
-          "storageLocation": {
-            "type": "string",
-            "enum": ["fridge", "freezer", "pantry"],
-            "default": "fridge",
-            "description": "카테고리 기준 권장 보관 위치"
+          "storeName": { "type": "string", "description": "해당 영수증에 인쇄된 상점명" },
+          "purchaseDate": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "description": "해당 영수증의 구매일자 YYYY-MM-DD" },
+          "items": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/receiptItem" }
           }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "receiptItem": {
+      "type": "object",
+      "required": ["name", "price", "cycleDays"],
+      "properties": {
+        "name": { "type": "string", "description": "인벤토리 표시용 품목명 (기초·신선 식재료는 짧은 정규화명, 가공식품·반찬은 용량/POS 코드를 뺀 제품명)" },
+        "rawName": {
+          "type": ["string", "null"],
+          "default": null,
+          "description": "영수증에 실제 인쇄된 원문 품목명 (별칭 캐시 및 영수증 근거 기록용)"
+        },
+        "matchedItemId": {
+          "type": ["string", "null"],
+          "default": null,
+          "description": "기존 인벤토리 품목 중 동일 식재료/제품으로 검증 매칭된 ID (Hard Veto 통과 시)"
+        },
+        "price": { "type": "number", "minimum": 0, "description": "최종 금액 (USD, 원화는 1350으로 나눈 환산값)" },
+        "quantity": { "type": "integer", "minimum": 1, "default": 1, "description": "구매 수량(팩/개수, 기본 1)" },
+        "sizeValue": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "default": null,
+          "description": "1개당 용량/중량 수치 (예: 16, 1.89, 500). 영수증에 표기가 없으면 null"
+        },
+        "sizeUnit": {
+          "type": ["string", "null"],
+          "enum": ["g", "kg", "oz", "lb", "ml", "l", "fl_oz", "gal", "ea", "pack", "bunch", null],
+          "default": null,
+          "description": "1개당 용량/중량 표준 단위. 영수증에 표기가 없으면 null"
+        },
+        "cycleDays": { "type": "integer", "minimum": 1, "description": "일반 가정 소비주기 일수 (food-priors.js Prior KB 기반 결정론적 산출)" },
+        "categoryCode": {
+          "type": ["string", "null"],
+          "default": null,
+          "description": "표준 식료품 카테고리 코드 (public.food_categories.code / model/food-priors.js 47종 중 하나)"
+        },
+        "storageLocation": {
+          "type": "string",
+          "enum": ["fridge", "freezer", "pantry"],
+          "default": "fridge",
+          "description": "카테고리 기준 권장 보관 위치"
         }
       }
     }

@@ -299,6 +299,84 @@ async function runAll() {
     }
   });
   assert(errRes.ok === false && errRes.status === "error" && errRes.needsApiKeyRetry === true, "API 키 오류 진단 플래그");
+
+  // 7) 한 사진에 여러 영수증 인식 + 시간순 일괄 커밋 + 같은 날 같은 마트 별도 결제 허용 + 부분 실패 처리
+  var multiRes = await receiptService.parseReceiptFromBase64({
+    imageBase64: "abc",
+    todayIso: "2026-12-01",
+    apiClient: {
+      parseReceipt: async function () {
+        return {
+          isValidGroceryReceipt: true,
+          reason: "",
+          storeName: "H-Mart",
+          purchaseDate: "2026-11-24",
+          items: [{ name: "우유", price: 5.99, quantity: 1, sizeValue: 1, sizeUnit: "l", cycleDays: 8 }],
+          receipts: [
+            {
+              storeName: "H-Mart",
+              purchaseDate: "2026-11-24",
+              items: [
+                { name: "우유", price: 5.99, quantity: 1, sizeValue: 1, sizeUnit: "l", cycleDays: 8 },
+                { name: "시금치", price: 2.99, quantity: 1, cycleDays: 5 }
+              ]
+            },
+            {
+              storeName: "Trader Joe's",
+              purchaseDate: "2026-11-10",
+              items: [
+                { name: "우유", price: 4.99, quantity: 1, sizeValue: 1, sizeUnit: "l", cycleDays: 8 }
+              ]
+            },
+            {
+              storeName: "Gas Station",
+              purchaseDate: "2026-11-24",
+              items: [{ name: "BAG FEE", price: 0.10, quantity: 1, cycleDays: 10 }]
+            }
+          ]
+        };
+      }
+    }
+  });
+  assert(multiRes.ok === true && multiRes.receiptCount === 2 && multiRes.drafts.length === 2,
+    "한 이미지에서 유효 영수증 2장 분리 인식 (노이즈 영수증 제외)");
+  assert(multiRes.itemCount === 3 && multiRes.draft.storeName === "H-Mart",
+    "총 품목 수 3개 + 하위호환 draft === drafts[0]");
+
+  // 역순(11-24, 11-10)으로 전달해도 commitDraftsToDomainState가 11-10 → 11-24 순으로 커밋해 최신 날짜·EB 학습 보존!
+  var batchCommit = receiptService.commitDraftsToDomainState({ items: [], receipts: [] }, multiRes.drafts, {
+    model: model, storeLib: storeLib, todayIso: "2026-12-01", dayOffset: 0, nowMs: 7000
+  });
+  assert(batchCommit.ok === true && batchCommit.committedCount === 2 && batchCommit.failedCount === 0,
+    "복수 영수증 2장 일괄 커밋 성공");
+  assert(batchCommit.nextState.receipts.length === 2, "영수증 2건 독립 저장");
+  var batchMilk = batchCommit.nextState.items.find(function (x) { return x.name === "우유"; });
+  assert(batchMilk && batchMilk.lastPurchaseDate === "2026-11-24" && batchMilk.lastStore === "H-Mart",
+    "시간순 정렬 커밋으로 최신 구매일(2026-11-24) 및 최신 마트(H-Mart) 유지");
+  assert(batchMilk && batchMilk.cycleDays === 10 && model.countReceiptsForItem(batchMilk, batchCommit.nextState.receipts) === 2,
+    "14일 간격 EB 학습(0.7*8+0.3*14=9.8→10일) & 근거 영수증 2건 누적 (got " + (batchMilk && batchMilk.cycleDays) + ")");
+
+  // 같은 날 같은 마트(H-Mart · 2026-11-24)라도 품목이 완전히 다른 별도 결제 영수증은 정상 등록 허용!
+  var sameDayDistinct = receiptService.createDraftFromOcr({
+    storeName: "H-Mart",
+    purchaseDate: "2026-11-24",
+    items: [{ name: "삼겹살", price: 14.99, quantity: 1, cycleDays: 7 }]
+  }, "2026-12-01");
+  var sameDayDup = receiptService.createDraftFromOcr({
+    storeName: "H-Mart",
+    purchaseDate: "2026-11-24",
+    items: [
+      { name: "우유", price: 5.99, quantity: 1, sizeValue: 1, sizeUnit: "l", cycleDays: 8 },
+      { name: "시금치", price: 2.99, quantity: 1, cycleDays: 5 }
+    ]
+  }, "2026-12-01");
+  var mixedBatch = receiptService.commitDraftsToDomainState(batchCommit.nextState, [sameDayDistinct, sameDayDup], {
+    model: model, storeLib: storeLib, todayIso: "2026-12-01", dayOffset: 0, nowMs: 7100
+  });
+  assert(mixedBatch.ok === true && mixedBatch.committedCount === 1 && mixedBatch.failedCount === 1,
+    "같은 날 별도 품목 영수증은 등록되고 중복 영수증 1건만 안전 차단");
+  assert(mixedBatch.failedDrafts[0].errorCode === "DUPLICATE_RECEIPT", "차단된 영수증 코드 DUPLICATE_RECEIPT");
+  assert(mixedBatch.nextState.receipts.length === 3, "총 3건 영수증 저장 완료");
   console.log("  -> " + (failed === bf ? "OK" : "FAIL") + " (" + (passed - bp) + " assertions)\n");
 
   console.log("========================================");

@@ -218,9 +218,10 @@
   }
 
   // 브라우저 전용 이미지 압축 헬퍼 (Promise 반환)
+  // 한 사진에 여러 영수증이 나란히 찍힐 수 있으므로 최대 해상도를 2048px로 유지한다.
   function compressImageFile(file, options) {
     var opts = options || {};
-    var maxDim = opts.maxDim || 1600;
+    var maxDim = opts.maxDim || 2048;
     var quality = opts.quality || 0.88;
 
     return new Promise(function (resolve, reject) {
@@ -267,17 +268,20 @@
     var todayIso = (typeof opts.todayIso === "string" && ISO_DATE_RE.test(opts.todayIso)) ? opts.todayIso : getTodayIso();
 
     if (!apiClient || typeof apiClient.parseReceipt !== "function") {
+      var noApiDraft = createDraftFromOcr({
+        storeName: "마트",
+        purchaseDate: todayIso,
+        note: "⚠️ 영수증 파서 연결에 실패했습니다. 품목을 직접 입력해 등록하세요.",
+        items: []
+      }, todayIso);
       return Promise.resolve({
         ok: false,
         status: "error",
+        receiptCount: 0,
         errorMessage: "API 클라이언트가 로드되지 않았습니다.",
         needsApiKeyRetry: false,
-        draft: createDraftFromOcr({
-          storeName: "마트",
-          purchaseDate: todayIso,
-          note: "⚠️ 영수증 파서 연결에 실패했습니다. 품목을 직접 입력해 등록하세요.",
-          items: []
-        }, todayIso)
+        draft: noApiDraft,
+        drafts: [noApiDraft]
       });
     }
 
@@ -298,56 +302,92 @@
       existingItems: existingItemsForOcr,
       todayIso: todayIso
     }).then(function (parsed) {
-      if (!parsed || parsed.isValidGroceryReceipt === false || !Array.isArray(parsed.items) || parsed.items.length === 0) {
+      var rawReceipts = [];
+      if (parsed && parsed.isValidGroceryReceipt !== false) {
+        if (Array.isArray(parsed.receipts) && parsed.receipts.length > 0) {
+          rawReceipts = parsed.receipts;
+        } else if (Array.isArray(parsed.items) && parsed.items.length > 0) {
+          rawReceipts = [{
+            storeName: parsed.storeName || "마트",
+            purchaseDate: parsed.purchaseDate || todayIso,
+            items: parsed.items
+          }];
+        }
+      }
+
+      var matchCtx = {
+        existingItems: Array.isArray(opts.existingItems) ? opts.existingItems : [],
+        receipts: Array.isArray(opts.receipts) ? opts.receipts : []
+      };
+      var validDrafts = [];
+      var totalItemCount = 0;
+
+      for (var r = 0; r < rawReceipts.length; r++) {
+        var rc = rawReceipts[r];
+        if (!rc || !Array.isArray(rc.items) || rc.items.length === 0) continue;
+        // 비식품 노이즈만 있는 영수증은 제외
+        var hasValidLine = rc.items.some(function (it) {
+          return it && typeof it.name === "string" && it.name.trim() && !isNonGroceryNoise(it.name);
+        });
+        if (!hasValidLine) continue;
+        var built = createDraftFromOcr({
+          storeName: rc.storeName || "마트",
+          purchaseDate: rc.purchaseDate || todayIso,
+          items: rc.items
+        }, todayIso, matchCtx);
+        validDrafts.push(built);
+        totalItemCount += built.items.length;
+      }
+
+      if (validDrafts.length === 0) {
         var reasonMsg = (parsed && parsed.reason)
           ? parsed.reason
           : "식료품 영수증이 아니거나 식재료 항목을 찾을 수 없습니다.";
+        var invalidDraft = createDraftFromOcr({
+          storeName: (parsed && parsed.storeName) || "마트",
+          purchaseDate: (parsed && parsed.purchaseDate) || todayIso,
+          note: "⚠️ AI 판별 메모: " + reasonMsg + " — 직접 품목을 입력하거나 [✕ 닫기]를 눌러 취소하세요.",
+          items: []
+        }, todayIso);
         return {
           ok: false,
           status: "invalid_receipt",
+          receiptCount: 0,
           reason: reasonMsg,
           needsApiKeyRetry: false,
-          draft: createDraftFromOcr({
-            storeName: (parsed && parsed.storeName) || "마트",
-            purchaseDate: (parsed && parsed.purchaseDate) || todayIso,
-            note: "⚠️ AI 판별 메모: " + reasonMsg + " — 직접 품목을 입력하거나 [✕ 닫기]를 눌러 취소하세요.",
-            items: []
-          }, todayIso)
+          draft: invalidDraft,
+          drafts: [invalidDraft]
         };
       }
-
-      var draft = createDraftFromOcr({
-        storeName: parsed.storeName || "마트",
-        purchaseDate: parsed.purchaseDate || todayIso,
-        items: parsed.items
-      }, todayIso, {
-        existingItems: Array.isArray(opts.existingItems) ? opts.existingItems : [],
-        receipts: Array.isArray(opts.receipts) ? opts.receipts : []
-      });
 
       return {
         ok: true,
         status: "parsed",
-        itemCount: parsed.items.length,
-        draft: draft
+        receiptCount: validDrafts.length,
+        itemCount: totalItemCount,
+        draft: validDrafts[0],
+        drafts: validDrafts
       };
     }).catch(function (errObj) {
       var errMsg = (errObj && errObj.message) ? errObj.message : "서버 연결 실패";
       var isKeyInvalid = errMsg.indexOf("API key not valid") !== -1 || errMsg.indexOf("GEMINI_API_KEY") !== -1;
+      var errDraft = createDraftFromOcr({
+        storeName: "마트",
+        purchaseDate: todayIso,
+        needsApiKeyRetry: isKeyInvalid,
+        note: isKeyInvalid
+          ? "⚠️ 현재 Netlify 환경변수(GEMINI_API_KEY)가 유효하지 않습니다('API key not valid'). Netlify 환경변수에 유효한 키를 설정한 뒤 [🔄 사진 다시 파싱]을 누르거나, 품목을 직접 입력해 등록하세요."
+          : ("⚠️ 영수증 자동 파싱 중 오류(" + errMsg + ")가 발생했습니다. [🔄 사진 다시 파싱]을 누르거나 품목을 직접 입력해 등록하세요."),
+        items: []
+      }, todayIso);
       return {
         ok: false,
         status: "error",
+        receiptCount: 0,
         errorMessage: errMsg,
         needsApiKeyRetry: isKeyInvalid,
-        draft: createDraftFromOcr({
-          storeName: "마트",
-          purchaseDate: todayIso,
-          needsApiKeyRetry: isKeyInvalid,
-          note: isKeyInvalid
-            ? "⚠️ 현재 Netlify 환경변수(GEMINI_API_KEY)가 유효하지 않습니다('API key not valid'). Netlify 환경변수에 유효한 키를 설정한 뒤 [🔄 사진 다시 파싱]을 누르거나, 품목을 직접 입력해 등록하세요."
-            : ("⚠️ 영수증 자동 파싱 중 오류(" + errMsg + ")가 발생했습니다. [🔄 사진 다시 파싱]을 누르거나 품목을 직접 입력해 등록하세요."),
-          items: []
-        }, todayIso)
+        draft: errDraft,
+        drafts: [errDraft]
       };
     });
   }
@@ -369,18 +409,21 @@
         return result;
       });
     }).catch(function () {
+      var imgErrDraft = createDraftFromOcr({
+        storeName: "마트",
+        purchaseDate: todayIso,
+        note: "⚠️ 이미지 읽기에 실패하여 직접 입력/수정 모드로 열렸습니다.",
+        items: []
+      }, todayIso);
       return {
         ok: false,
         status: "image_error",
+        receiptCount: 0,
         errorMessage: "이미지 읽기 실패",
         needsApiKeyRetry: false,
         base64Jpeg: "",
-        draft: createDraftFromOcr({
-          storeName: "마트",
-          purchaseDate: todayIso,
-          note: "⚠️ 이미지 읽기에 실패하여 직접 입력/수정 모드로 열렸습니다.",
-          items: []
-        }, todayIso)
+        draft: imgErrDraft,
+        drafts: [imgErrDraft]
       };
     });
   }
@@ -486,6 +529,19 @@
       var targetStoreKey = (foodPriors && typeof foodPriors.computeStoreKey === "function")
         ? foodPriors.computeStoreKey(storeName)
         : storeName.toLowerCase();
+      var candTotal = validItems.reduce(function (acc, it) { return acc + (Number(it.price) || 0); }, 0);
+      var candKeys = {};
+      var candKeyCount = 0;
+      for (var ck = 0; ck < validItems.length; ck++) {
+        var nk = (foodPriors && typeof foodPriors.computeNormalizationKey === "function")
+          ? foodPriors.computeNormalizationKey(validItems[ck].name)
+          : validItems[ck].name.toLowerCase().replace(/\s+/g, "");
+        if (nk && !candKeys[nk]) {
+          candKeys[nk] = true;
+          candKeyCount++;
+        }
+      }
+
       for (var d = 0; d < workingReceipts.length; d++) {
         var existing = workingReceipts[d];
         var existingStoreKey = existing
@@ -494,10 +550,35 @@
               : String(existing.storeName || "").toLowerCase())
           : "";
         if (
-          existing &&
-          existingStoreKey === targetStoreKey &&
-          String(existing.purchaseDate) === purchaseDate
+          !existing ||
+          existingStoreKey !== targetStoreKey ||
+          String(existing.purchaseDate) !== purchaseDate
         ) {
+          continue;
+        }
+        // 같은 날 같은 마트에서 별도 결제한 서로 다른 영수증(예: 한 사진에 같은 마트 영수증 2장)은
+        // 허용하되, 품목이 절반 이상 겹치거나 건수·합계금액이 같으면 중복 영수증으로 차단한다.
+        var exItems = Array.isArray(existing.items) ? existing.items : [];
+        var exTotal = exItems.reduce(function (acc, it) { return acc + (Number(it && it.price) || 0); }, 0);
+        var exKeys = {};
+        var exKeyCount = 0;
+        var overlapCount = 0;
+        for (var ek = 0; ek < exItems.length; ek++) {
+          var exName = exItems[ek] && (exItems[ek].name || exItems[ek].rawName);
+          if (!exName) continue;
+          var enk = (foodPriors && typeof foodPriors.computeNormalizationKey === "function")
+            ? foodPriors.computeNormalizationKey(exName)
+            : String(exName).toLowerCase().replace(/\s+/g, "");
+          if (enk && !exKeys[enk]) {
+            exKeys[enk] = true;
+            exKeyCount++;
+            if (candKeys[enk]) overlapCount++;
+          }
+        }
+        var minKeyCount = Math.min(candKeyCount, exKeyCount);
+        var overlapRatio = minKeyCount > 0 ? (overlapCount / minKeyCount) : 0;
+        var sameShapeAndTotal = (exItems.length === validItems.length && Math.abs(exTotal - candTotal) < 0.05);
+        if (overlapRatio >= 0.5 || sameShapeAndTotal) {
           return {
             ok: false,
             errorCode: "DUPLICATE_RECEIPT",
@@ -698,6 +779,80 @@
     };
   }
 
+  // 복수 영수증 일괄 커밋 (구매일자 오래된 순으로 정렬해 EB 학습·최근 구매일 덮어쓰기 오류 방지)
+  function commitDraftsToDomainState(domainState, drafts, options) {
+    var list = Array.isArray(drafts) ? drafts.filter(Boolean) : [];
+    if (list.length === 0) {
+      return {
+        ok: false,
+        committedCount: 0,
+        failedCount: 0,
+        committedReceipts: [],
+        failedDrafts: [],
+        nextState: deepClone(domainState || { items: [], receipts: [] }),
+        message: "등록할 영수증 초안이 없습니다."
+      };
+    }
+    var opts = options || {};
+    var baseNowMs = typeof opts.nowMs === "number" ? opts.nowMs : Date.now();
+    var indexed = list.map(function (d, idx) {
+      return { draft: d, origIdx: idx };
+    });
+    indexed.sort(function (a, b) {
+      var da = typeof (a.draft && a.draft.purchaseDate) === "string" ? a.draft.purchaseDate.trim() : "";
+      var db = typeof (b.draft && b.draft.purchaseDate) === "string" ? b.draft.purchaseDate.trim() : "";
+      if (da !== db) return da.localeCompare(db);
+      return a.origIdx - b.origIdx;
+    });
+
+    var currentState = deepClone(domainState || { items: [], receipts: [] });
+    var committedReceipts = [];
+    var failedDrafts = [];
+    var totalItemsCommitted = 0;
+
+    for (var i = 0; i < indexed.length; i++) {
+      var entry = indexed[i];
+      var perOpts = Object.assign({}, opts, { nowMs: baseNowMs + i });
+      var res = commitDraftToDomainState(currentState, entry.draft, perOpts);
+      if (res && res.ok) {
+        currentState = res.nextState;
+        committedReceipts.push(res.receipt);
+        totalItemsCommitted += res.itemCount || 0;
+      } else {
+        failedDrafts.push({
+          draft: entry.draft,
+          origIdx: entry.origIdx,
+          errorCode: (res && res.errorCode) || "COMMIT_FAILED",
+          message: (res && res.message) || "영수증 등록에 실패했습니다."
+        });
+      }
+    }
+
+    var committedCount = committedReceipts.length;
+    var failedCount = failedDrafts.length;
+    var msg;
+    if (committedCount > 0 && failedCount === 0) {
+      msg = committedCount === 1
+        ? ("✓ [" + committedReceipts[0].storeName + " · " + committedReceipts[0].purchaseDate + "] " + totalItemsCommitted + "개 품목 확인 및 DB 등록 완료!")
+        : ("✓ 영수증 " + committedCount + "장 (총 " + totalItemsCommitted + "개 품목) DB 등록 완료!");
+    } else if (committedCount > 0 && failedCount > 0) {
+      msg = "✓ 영수증 " + committedCount + "장 등록 완료 · ⚠️ " + failedCount + "장은 확인이 필요합니다 (" + failedDrafts[0].message + ")";
+    } else {
+      msg = failedDrafts[0] ? failedDrafts[0].message : "영수증 등록에 실패했습니다.";
+    }
+
+    return {
+      ok: committedCount > 0,
+      committedCount: committedCount,
+      failedCount: failedCount,
+      totalItemCount: totalItemsCommitted,
+      committedReceipts: committedReceipts,
+      failedDrafts: failedDrafts,
+      nextState: currentState,
+      message: msg
+    };
+  }
+
   var api = {
     isNonGroceryNoise: isNonGroceryNoise,
     createDraftFromOcr: createDraftFromOcr,
@@ -705,6 +860,7 @@
     parseReceiptFromBase64: parseReceiptFromBase64,
     parseReceiptFile: parseReceiptFile,
     commitDraftToDomainState: commitDraftToDomainState,
+    commitDraftsToDomainState: commitDraftsToDomainState,
     revertReceiptFromDomainState: revertReceiptFromDomainState
   };
 
