@@ -79,6 +79,12 @@
           "enum": ["fridge", "freezer", "pantry"],
           "default": "fridge",
           "description": "카테고리 기준 권장 보관 위치"
+        },
+        "stapleTier": {
+          "type": "string",
+          "enum": ["core_staple", "regular", "specialty"],
+          "default": "regular",
+          "description": "상비성 사전확률 티어 (core_staple=핵심 상비, regular=일반 식재료, specialty=특정 요리·베이킹·디저트 1회성 재료)"
         }
       }
     }

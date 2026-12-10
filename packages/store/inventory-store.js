@@ -18,6 +18,9 @@
 
   var DEFAULT_STORAGE_KEY = "nuvori_poc_state_v2";
   var DISMISSED_STORAGE_KEY = "nuvori_dismissed_v1";
+  var STAPLE_PREFS_STORAGE_KEY = "nuvori_staple_prefs_v1";
+  var VALID_STAPLE_TIERS = ["core_staple", "regular", "specialty"];
+  var VALID_STAPLE_OVERRIDES = ["staple", "occasional"];
   var RECEIPT_BUCKET = "receipts";
   var MAX_RECEIPT_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MB (matches 0004 bucket limit)
   var ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -319,6 +322,12 @@
       baselineSizeAmount: validBaseAmt,
       baselineSizeGroup: validBaseAmt !== null ? validBaseGroup : null,
       categoryCode: categoryCode,
+      stapleTier: (typeof item.stapleTier === "string" && VALID_STAPLE_TIERS.indexOf(item.stapleTier.trim().toLowerCase()) !== -1)
+        ? item.stapleTier.trim().toLowerCase()
+        : null,
+      stapleOverride: (typeof item.stapleOverride === "string" && VALID_STAPLE_OVERRIDES.indexOf(item.stapleOverride.trim().toLowerCase()) !== -1)
+        ? item.stapleOverride.trim().toLowerCase()
+        : null,
       cycleDays: (isFinite(cycleDays) && cycleDays >= 1) ? Math.round(cycleDays) : inferCycleDays(name),
       cycleDaysManual: Boolean(item.cycleDaysManual),
       storageLocation: loc,
@@ -496,6 +505,74 @@
       return list;
     }
 
+    function readStaplePrefsMap() {
+      try {
+        if (!storage) return {};
+        var raw = storage.getItem(STAPLE_PREFS_STORAGE_KEY);
+        if (!raw) return {};
+        var parsed = JSON.parse(raw);
+        return (parsed && typeof parsed === "object") ? parsed : {};
+      } catch (_) {
+        return {};
+      }
+    }
+
+    function writeStaplePrefsMap(map) {
+      try {
+        if (!storage) return;
+        storage.setItem(STAPLE_PREFS_STORAGE_KEY, JSON.stringify(map || {}));
+      } catch (_) {}
+    }
+
+    function clearStaplePrefsMap() {
+      try {
+        if (!storage) return;
+        if (typeof storage.removeItem === "function") storage.removeItem(STAPLE_PREFS_STORAGE_KEY);
+        else storage.setItem(STAPLE_PREFS_STORAGE_KEY, "{}");
+      } catch (_) {}
+    }
+
+    function syncStaplePrefsFromItems(items) {
+      var list = Array.isArray(items) ? items : [];
+      var fp = getFoodPriors();
+      var map = {};
+      for (var i = 0; i < list.length; i++) {
+        var it = list[i];
+        if (!it || (!it.stapleOverride && !it.stapleTier)) continue;
+        var entry = {};
+        if (it.stapleOverride) entry.override = it.stapleOverride;
+        if (it.stapleTier) entry.tier = it.stapleTier;
+        if (it.id) map["id:" + it.id] = entry;
+        var normKey = (fp && typeof fp.computeNormalizationKey === "function")
+          ? fp.computeNormalizationKey(it.name)
+          : String(it.name || "").toLowerCase().replace(/\s+/g, "");
+        if (normKey) map["name:" + normKey] = entry;
+      }
+      writeStaplePrefsMap(map);
+    }
+
+    function applyStaplePrefsToItems(items) {
+      var map = readStaplePrefsMap();
+      var fp = getFoodPriors();
+      var list = Array.isArray(items) ? items : [];
+      for (var i = 0; i < list.length; i++) {
+        var it = list[i];
+        if (!it) continue;
+        var normKey = (fp && typeof fp.computeNormalizationKey === "function")
+          ? fp.computeNormalizationKey(it.name)
+          : String(it.name || "").toLowerCase().replace(/\s+/g, "");
+        var hit = (it.id && map["id:" + it.id]) || (normKey && map["name:" + normKey]) || null;
+        if (!hit || typeof hit !== "object") continue;
+        if (!it.stapleOverride && VALID_STAPLE_OVERRIDES.indexOf(hit.override) !== -1) {
+          it.stapleOverride = hit.override;
+        }
+        if (!it.stapleTier && VALID_STAPLE_TIERS.indexOf(hit.tier) !== -1) {
+          it.stapleTier = hit.tier;
+        }
+      }
+      return list;
+    }
+
     function saveAll(domainState, uiPrefs, todayIso, cloudSyncedFlag) {
       if (!storage) return false;
       var prev = readRaw();
@@ -505,6 +582,7 @@
       var prefs = uiPrefs || loadUiPrefs();
       var normalized = normalizeDomainState(domainState, prefs.dayOffset, todayIso || getTodayIso());
       syncDismissedFromItems(normalized.items);
+      syncStaplePrefsFromItems(normalized.items);
       try {
         storage.setItem(storageKey, JSON.stringify({
           subMode: VALID_SUB_MODES.indexOf(prefs.subMode) !== -1 ? prefs.subMode : "inventory",
@@ -527,6 +605,8 @@
       isCloudSynced: isCloudSynced,
       applyDismissedToItems: applyDismissedToItems,
       clearDismissedMap: clearDismissedMap,
+      applyStaplePrefsToItems: applyStaplePrefsToItems,
+      clearStaplePrefsMap: clearStaplePrefsMap,
       saveAll: saveAll
     };
   }
@@ -1550,6 +1630,7 @@
             // 로그아웃 시 원격 계정의 로컬 캐시된 인벤토리/영수증을 비워 공용 기기 유출을 방지한다
             var emptyState = { items: [], receipts: [] };
             local.clearDismissedMap();
+            local.clearStaplePrefsMap();
             local.saveAll(emptyState, local.loadUiPrefs(), todayIso, false);
             return {
               mode: mode,
@@ -1610,6 +1691,7 @@
 
           mode = "supabase";
           local.applyDismissedToItems(res.state.items);
+          local.applyStaplePrefsToItems(res.state.items);
           // 이미 클라우드 동기화가 완료된 브라우저(cloudSynced === true)라면
           // Supabase를 단일 진실 공급원(SSOT)으로 취급해 삭제·클린업된 예전 데이터가
           // localStorage에서 되살아나는(좀비 부활) 문제를 원천 차단한다.
@@ -1687,6 +1769,7 @@
       var emptyState = { items: [], receipts: [] };
       var isAuthed = remote.hasAuthSession();
       local.clearDismissedMap();
+      local.clearStaplePrefsMap();
       local.saveAll(emptyState, local.loadUiPrefs(), refToday, isAuthed);
 
       if (remoteDisabledForSession || !isAuthed) {

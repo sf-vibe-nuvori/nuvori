@@ -10,6 +10,8 @@ const ALLOWED_MIME_TYPES = new Set([
 
 const CATEGORY_ENUM = foodPriors.listCategoryCodes();
 const ALLOWED_CATEGORY_CODES = new Set(CATEGORY_ENUM);
+const STAPLE_TIER_ENUM = ["core_staple", "regular", "specialty"];
+const ALLOWED_STAPLE_TIERS = new Set(STAPLE_TIER_ENUM);
 
 const ALLOWED_SIZE_UNITS = new Set([
   "g",
@@ -110,11 +112,15 @@ function normalizeSingleReceiptItems(rawItems, existingById) {
           ? Math.round(sizeValNum * 1000) / 1000
           : null;
 
+      const rawTier = typeof it.stapleTier === "string" ? it.stapleTier.trim().toLowerCase() : "";
+      const validTierHint = ALLOWED_STAPLE_TIERS.has(rawTier) ? rawTier : null;
+
       // 결정론적 Prior KB 조회: 미개봉 유통기한 환각(예: 꼬들무 90일)을 차단하고
-      // 카테고리별 실제 소비주기(개봉 후 보관 상한 캡 포함) 및 권장 보관 위치를 산출한다.
+      // 카테고리별 실제 소비주기(개봉 후 보관 상한 캡 포함), 권장 보관 위치, 상비성 티어를 산출한다.
       const prior = foodPriors.resolveFoodPrior({
         name,
         categoryCode: validCat,
+        stapleTier: validTierHint,
         rawCycleDays: Number.isFinite(cycleNum) && cycleNum >= 1 ? Math.round(cycleNum) : null
       });
 
@@ -153,6 +159,7 @@ function normalizeSingleReceiptItems(rawItems, existingById) {
         sizeUnit: validSizeValue !== null ? sizeUnit : null,
         categoryCode: prior.categoryCode,
         storageLocation: prior.defaultStorage,
+        stapleTier: prior.stapleTier,
         cycleDays: prior.baseCycleDays
       };
     })
@@ -301,6 +308,10 @@ export default async (req) => {
       "       - sizeValue: 영수증에 명시된 1개당 용량/중량 숫자(예: '16 oz'→16, '1.89L'→1.89, '1.45 lb'→1.45, '12ct'→12). 영수증에 용량/무게 표기가 전혀 없으면 null.\n" +
       "       - sizeUnit: sizeValue의 표준 단위. 반드시 ['g','kg','oz','lb','ml','l','fl_oz','gal','ea','pack','bunch'] 중 하나를 선택하고, sizeValue가 null이면 null.\n" +
       "       - categoryCode: 가장 알맞은 표준 식품 카테고리 코드 1개 선택 (예: 꼬들무·단무지·장아찌·피클='pickled_banchan', 김치='kimchi_fermented', 나물·조림·젓갈·게장='fresh_banchan_namul', 어묵·맛살='fish_cake_surimi', 두부='tofu_soy_curd', 우유·두유='milk_fresh_dairy', 계란='eggs', 잎채소='leafy_greens', 라면='instant_noodles_ramen', 냉동만두='frozen_dumplings_meals', 참치캔·스팸='canned_fish_meat', 간장·굴소스·양념소스='liquid_condiments_sauces', 고추장·된장='korean_pastes_jang', 식용유·올리브유='cooking_oil', 해당 없음='other_grocery').\n" +
+      "       - stapleTier: 이 품목의 가정 상비성 3단계 중 하나 선택:\n" +
+      "         * 'core_staple': 대부분 가정에서 떨어지면 바로 다시 사는 핵심 상비 식재료 (계란, 우유, 양파, 대파, 마늘, 두부, 쌀, 김치, 식용유, 간장, 소금, 생수)\n" +
+      "         * 'regular': 일상적으로 사지만 가구마다 빈도가 다른 일반 식재료·가공식품 (채소, 과일, 고기, 생선, 일반 치즈/버터, 라면, 만두, 반찬)\n" +
+      "         * 'specialty': 특정 요리·디저트·베이킹·이벤트용으로 가끔 사는 특수 재료 (마스카포네·리코타·부라타·생크림, 레이디핑거·베이킹파우더·코코아파우더, 생허브(바질·로즈마리·고수), 트러플·케이퍼·엔초비·코코넛밀크·라이스페이퍼 등 — 소진돼도 자동으로 사라고 추천하면 안 되는 품목)\n" +
       "       - cycleDays: 미개봉 유통기한이 아닌, 일반 2인 가구가 1팩을 개봉 후 다 먹는 현실적인 소비주기 일수(1~60 사이 정수; 소포장 반찬·절임류 10~14일, 잎채소/생선 4~5일, 우유/두부/육류 6~10일, 라면/김치/냉동만두 21일, 양념/오일 60일).";
 
     const models = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-3.5-flash-lite"];
@@ -361,9 +372,13 @@ export default async (req) => {
                               type: "STRING",
                               enum: CATEGORY_ENUM
                             },
+                            stapleTier: {
+                              type: "STRING",
+                              enum: STAPLE_TIER_ENUM
+                            },
                             cycleDays: { type: "INTEGER" }
                           },
-                          required: ["name", "price", "categoryCode", "cycleDays"]
+                          required: ["name", "price", "categoryCode", "stapleTier", "cycleDays"]
                         }
                       }
                     },

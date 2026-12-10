@@ -400,68 +400,111 @@ describe("evaluateItemAtDate & predictInventory — UI 독립 예측 파사드",
 });
 
 // ============================================================
-describe("BTYD 활성 스테이플 감쇠(Dormancy) — 1회 구매 노이즈 차단 & 장주기 보호", function () {
+describe("BTYD + 상비성(stapleTier) + 미구매 트립 기반 휴면(Dormancy) 모델", function () {
   var evaluateItemAtDate = NuvoriModel.evaluateItemAtDate;
   var predictInventory = NuvoriModel.predictInventory;
   var computeActiveStapleState = NuvoriModel.computeActiveStapleState;
 
-  // 1) 1회 구매 우유(주기 7일): 5~13일만 추천(one_off), 14일+ 자동 휴면(dormant)
-  var milk1x = { id: "m1", name: "유당프리 우유", price: 5.99, lastPurchaseDate: "2026-11-30", cycleDays: 7 };
-  var mDay0 = evaluateItemAtDate(milk1x, { todayIso: "2026-11-30", dayOffset: 0, purchaseCount: 1 });
-  var mDay7 = evaluateItemAtDate(milk1x, { todayIso: "2026-11-30", dayOffset: 7, purchaseCount: 1 });
-  var mDay14 = evaluateItemAtDate(milk1x, { todayIso: "2026-11-30", dayOffset: 14, purchaseCount: 1 });
-  assert(mDay0.status === "ok" && mDay0.isShort === false && mDay0.isDormant === false, "우유 당일(0일) → 충분");
-  assert(mDay7.status === "short" && mDay7.isShort === true && mDay7.buyTier === "one_off", "1회 구매 우유 +7일 → 다시 살까요(one_off)");
-  assert(mDay14.status === "dormant" && mDay14.isShort === false && mDay14.isDormant === true, "1회 구매 우유 +14일 → 자동 휴면(노이즈 차단)");
-  assert(mDay14.pBuyNow === 0 && mDay14.dormantReason === "one_off_expired", "휴면 시 pBuyNow=0, 사유 one_off_expired");
+  // 1) 일반 식재료(regular, 예: 시금치 주기 7일, k=1): 5~13일만 추천(one_off), 14일+ 자동 휴면(dormant)
+  var regItem = { id: "sp1", name: "시금치", price: 3.99, lastPurchaseDate: "2026-11-30", cycleDays: 7 };
+  var rDay0 = evaluateItemAtDate(regItem, { todayIso: "2026-11-30", dayOffset: 0, purchaseCount: 1 });
+  var rDay7 = evaluateItemAtDate(regItem, { todayIso: "2026-11-30", dayOffset: 7, purchaseCount: 1 });
+  var rDay14 = evaluateItemAtDate(regItem, { todayIso: "2026-11-30", dayOffset: 14, purchaseCount: 1 });
+  assert(rDay0.status === "ok" && rDay0.isShort === false && rDay0.isDormant === false, "시금치 당일(0일) → 충분");
+  assert(rDay7.status === "short" && rDay7.isShort === true && rDay7.buyTier === "one_off", "1회 구매 일반품목(시금치) +7일 → 다시 살까요(one_off)");
+  assert(rDay14.status === "dormant" && rDay14.isShort === false && rDay14.isDormant === true, "1회 구매 일반품목 +14일 → 자동 휴면(노이즈 차단)");
+  assert(rDay14.pBuyNow === 0 && rDay14.dormantReason === "one_off_expired", "휴면 시 pBuyNow=0, 사유 one_off_expired");
 
-  // 2) 2회 이상 반복 구매 검증된 우유(k=2, 주기 7일): +14일에도 staple로 유지, +22일 이후 휴면
-  var m2Day14 = evaluateItemAtDate(milk1x, { todayIso: "2026-11-30", dayOffset: 14, purchaseCount: 2 });
-  var m2Day22 = evaluateItemAtDate(milk1x, { todayIso: "2026-11-30", dayOffset: 22, purchaseCount: 2 });
-  assert(m2Day14.status === "short" && m2Day14.isShort === true && m2Day14.buyTier === "staple", "반복 구매 우유(k=2) +14일 → 꼭 살 것(staple) 유지");
-  assert(m2Day22.status === "dormant" && m2Day22.isDormant === true && m2Day22.dormantReason === "lapsed_staple", "반복 구매 우유 3주기 초과(+22일) → 휴면 전환");
+  // 2) 핵심 상비품(core_staple, 예: 계란 주기 12일, k=1): 영수증 미업로드 공백(+25일, missedTrips=0)만으로 휴면 강등 금지!
+  var egg1x = { id: "egg1", name: "계란", price: 5.99, lastPurchaseDate: "2026-11-05", cycleDays: 12 };
+  var eggNoNewRcpts = evaluateItemAtDate(egg1x, {
+    todayIso: "2026-11-30", dayOffset: 0, purchaseCount: 1,
+    receipts: [{ id: "re0", storeName: "TJ", purchaseDate: "2026-11-05", addedItemIds: ["egg1"], items: [{ id: "egg1", name: "계란", price: 5.99 }] }]
+  });
+  assert(eggNoNewRcpts.stapleTier === "core_staple" && eggNoNewRcpts.isDormant === false && eggNoNewRcpts.isShort === true && eggNoNewRcpts.buyTier === "staple",
+    "핵심 상비 계란 +25일(이후 영수증 0건) → 휴면 오분류 없이 부족/꼭 살 것 유지");
+  // 단, 계란 구매 후 50일이 지나고 새 장보기 영수증을 3회 이상 올렸는데도 계란이 없었다면 휴면 전환
+  var eggManyMissed = evaluateItemAtDate(egg1x, {
+    todayIso: "2026-12-25", dayOffset: 0, purchaseCount: 1,
+    receipts: [
+      { id: "re0", storeName: "TJ", purchaseDate: "2026-11-05", addedItemIds: ["egg1"], items: [{ id: "egg1", name: "계란", price: 5.99 }] },
+      { id: "re1", storeName: "TJ", purchaseDate: "2026-11-15", items: [{ name: "사과", price: 4 }] },
+      { id: "re2", storeName: "TJ", purchaseDate: "2026-11-28", items: [{ name: "사과", price: 4 }] },
+      { id: "re3", storeName: "TJ", purchaseDate: "2026-12-10", items: [{ name: "사과", price: 4 }] }
+    ]
+  });
+  assert(eggManyMissed.missedTrips === 3 && eggManyMissed.isDormant === true && eggManyMissed.dormantReason === "lapsed_core_staple",
+    "계란 +50일 & 이후 3회 장보기 미구매 → lapsed_core_staple 휴면 전환");
 
-  // 3) 장주기 생필품 보호: 간장(주기 60일, k=1)은 30일 고정 컷오프에 잘리지 않고 45~108일 창구에서 정상 추천
+  // 3) 특수·요리 전용 재료(specialty, 예: 마스카포네 치즈 주기 21일, k=1): 보관 중엔 '보유', 소진 시 '부족' 알림 금지 → 즉시 필요할 때 구매(dormant)!
+  var masc = { id: "mc1", name: "마스카포네 치즈", price: 6.49, lastPurchaseDate: "2026-11-30", cycleDays: 21 };
+  var mcDay5 = evaluateItemAtDate(masc, { todayIso: "2026-11-30", dayOffset: 5, purchaseCount: 1 });
+  var mcDay18 = evaluateItemAtDate(masc, { todayIso: "2026-11-30", dayOffset: 18, purchaseCount: 1 });
+  assert(mcDay5.stapleTier === "specialty" && mcDay5.status === "ok" && mcDay5.isShort === false && mcDay5.isDormant === false,
+    "마스카포네 치즈 +5일 → 냉장고에 아직 보유(ok)");
+  assert(mcDay18.isShort === false && mcDay18.isDormant === true && mcDay18.dormantReason === "specialty_one_off",
+    "마스카포네 치즈 +18일(소진) → 부족 알림 없이 specialty_one_off 휴면 전환!");
+  // 단, 실제로 마스카포네를 2회 이상 반복 구매(k=2)하면 개인 실측이 Prior를 덮어써 상비 승격!
+  var mcRecur = evaluateItemAtDate(masc, { todayIso: "2026-11-30", dayOffset: 18, purchaseCount: 2 });
+  assert(mcRecur.isShort === true && mcRecur.isDormant === false && mcRecur.buyTier === "staple",
+    "마스카포네 2회 이상 반복 구매(k=2) → 개인 상비품(staple) 자동 승격");
+
+  // 4) 2회 이상 반복 구매 검증된 품목(k=2, 주기 7일): +14일에도 staple로 유지, +22일 이후 휴면
+  var m2Day14 = evaluateItemAtDate(regItem, { todayIso: "2026-11-30", dayOffset: 14, purchaseCount: 2 });
+  var m2Day22 = evaluateItemAtDate(regItem, { todayIso: "2026-11-30", dayOffset: 22, purchaseCount: 2 });
+  assert(m2Day14.status === "short" && m2Day14.isShort === true && m2Day14.buyTier === "staple", "반복 구매(k=2) +14일 → 꼭 살 것(staple) 유지");
+  assert(m2Day22.status === "dormant" && m2Day22.isDormant === true && m2Day22.dormantReason === "lapsed_staple", "반복 구매 3주기 초과(+22일) → 휴면 전환");
+
+  // 5) 장주기 생필품 보호: 간장(core_staple, 주기 60일, k=1)은 30일 고정 컷오프에 잘리지 않고 50일/120일 모두 정상 활성
   var soy = { id: "s1", name: "양조간장", price: 6.50, lastPurchaseDate: "2026-11-30", cycleDays: 60 };
   var sDay30 = evaluateItemAtDate(soy, { todayIso: "2026-11-30", dayOffset: 30, purchaseCount: 1 });
   var sDay50 = evaluateItemAtDate(soy, { todayIso: "2026-11-30", dayOffset: 50, purchaseCount: 1 });
-  var sDay120 = evaluateItemAtDate(soy, { todayIso: "2026-11-30", dayOffset: 120, purchaseCount: 1 });
+  var sDay220 = evaluateItemAtDate(soy, { todayIso: "2026-11-30", dayOffset: 220, purchaseCount: 1 });
   assert(sDay30.status === "ok" && !sDay30.isDormant, "간장(60일) +30일 → 아직 충분");
-  assert(sDay50.status === "short" && sDay50.isShort === true, "간장(60일) +50일 → 정상 추천 (30일 컷오프 오류 없음)");
-  assert(sDay120.status === "dormant" && sDay120.isDormant === true, "간장(60일) +120일(>1.8τ) → 휴면");
+  assert(sDay50.status === "short" && sDay50.isShort === true, "간장(60일) +50일 → 정상 추천");
+  assert(sDay220.status === "dormant" && sDay220.isDormant === true, "간장(60일) +220일(>3.5τ) → 휴면");
 
-  // 4) 사용자가 '안 살래요'(dismissed=true) 선택 → 즉시 휴면, manualNeedToBuy=true면 최우선 활성
-  var mDismissed = Object.assign({}, milk1x, { dismissed: true });
+  // 6) 사용자 1탭 오버라이드(stapleOverride) + dismissed + manualNeedToBuy
+  var mDismissed = Object.assign({}, regItem, { dismissed: true });
   var dRes = evaluateItemAtDate(mDismissed, { todayIso: "2026-11-30", dayOffset: 7, purchaseCount: 1 });
   assert(dRes.status === "dormant" && dRes.isShort === false && dRes.dormantReason === "dismissed", "dismissed=true → 즉시 휴면");
-  var mManual = Object.assign({}, milk1x, { manualNeedToBuy: true });
+  var eggUserOcc = Object.assign({}, egg1x, { stapleOverride: "occasional" });
+  var occRes = evaluateItemAtDate(eggUserOcc, { todayIso: "2026-11-30", dayOffset: 0, purchaseCount: 3 });
+  assert(occRes.isDormant === true && occRes.isShort === false && occRes.dormantReason === "user_occasional",
+    "stapleOverride='occasional' → core_staple/반복구매여도 즉시 가끔 사는 것으로 이동");
+  var mascUserPin = Object.assign({}, masc, { stapleOverride: "staple" });
+  var pinRes = evaluateItemAtDate(mascUserPin, { todayIso: "2026-11-30", dayOffset: 100, purchaseCount: 1 });
+  assert(pinRes.isDormant === false && pinRes.isShort === true && pinRes.buyTier === "staple",
+    "stapleOverride='staple' → specialty여도 상비 고정 유지");
+  var mManual = Object.assign({}, regItem, { manualNeedToBuy: true });
   var manRes = evaluateItemAtDate(mManual, { todayIso: "2026-11-30", dayOffset: 40, purchaseCount: 1 });
   assert(manRes.isShort === true && manRes.isDormant === false && manRes.buyTier === "staple", "수동 추가 품목은 휴면 무시하고 꼭 살 것(staple)");
 
-  // 5) pActive 단조 감쇠 검증 (elapsed > cycle 일 때 감소)
+  // 7) pActive 단조 감쇠 검증 (elapsed > cycle 일 때 감소)
   var a1 = computeActiveStapleState(7, 7, 1);
   var a2 = computeActiveStapleState(10, 7, 1);
   var a3 = computeActiveStapleState(14, 7, 1);
   assert(a1.pActive === 1.0 && a2.pActive < a1.pActive && a3.pActive < a2.pActive, "pActive는 주기 초과 후 단조 감쇠");
 
-  // 6) predictInventory 3분류 (stapleBuyEntries / oneOffBuyEntries / okEntries / dormantEntries) + savedMoney에서 휴면 제외
+  // 8) predictInventory 통합 검증: 계란(staple), 시금치(one_off), 연어(2회 미구매 휴면), 마스카포네(specialty 소진 휴면), 올리브유(충분)
   var mixItems = [
-    { id: "st_egg", name: "계란", price: 5.00, lastPurchaseDate: "2026-11-20", cycleDays: 7 }, // 10일 경과, k=2 -> staple buy
-    { id: "oo_milk", name: "우유", price: 4.00, lastPurchaseDate: "2026-11-23", cycleDays: 7 }, // 7일 경과, k=1 -> one_off buy
-    { id: "dm_fish", name: "연어", price: 12.00, lastPurchaseDate: "2026-11-10", cycleDays: 5 }, // 20일 경과, k=1 -> dormant!
-    { id: "ok_oil", name: "올리브유", price: 9.00, lastPurchaseDate: "2026-11-28", cycleDays: 60 } // 2일 경과 -> ok
+    { id: "st_egg", name: "계란", price: 5.00, lastPurchaseDate: "2026-11-20", cycleDays: 7 },      // core_staple, k=2 -> staple buy
+    { id: "oo_spin", name: "시금치", price: 4.00, lastPurchaseDate: "2026-11-23", cycleDays: 7 },   // regular, k=1 -> one_off buy
+    { id: "dm_fish", name: "연어", price: 12.00, lastPurchaseDate: "2026-11-10", cycleDays: 5 },    // regular, 20d + 2 missed trips -> dormant
+    { id: "dm_masc", name: "마스카포네 치즈", price: 6.50, lastPurchaseDate: "2026-11-10", cycleDays: 21 }, // specialty, 20d -> dormant (NO buy alert!)
+    { id: "ok_oil", name: "올리브유", price: 9.00, lastPurchaseDate: "2026-11-28", cycleDays: 60 }  // ok
   ];
   var mixRcpts = [
     { id: "r_a", storeName: "TJ", purchaseDate: "2026-11-12", addedItemIds: ["st_egg"], items: [{ id: "st_egg", name: "계란", price: 5.00 }] },
     { id: "r_b", storeName: "TJ", purchaseDate: "2026-11-20", addedItemIds: ["st_egg"], items: [{ id: "st_egg", name: "계란", price: 5.00 }] },
-    { id: "r_c", storeName: "TJ", purchaseDate: "2026-11-23", addedItemIds: ["oo_milk"], items: [{ id: "oo_milk", name: "우유", price: 4.00 }] },
-    { id: "r_d", storeName: "TJ", purchaseDate: "2026-11-10", addedItemIds: ["dm_fish"], items: [{ id: "dm_fish", name: "연어", price: 12.00 }] }
+    { id: "r_c", storeName: "TJ", purchaseDate: "2026-11-23", addedItemIds: ["oo_spin"], items: [{ id: "oo_spin", name: "시금치", price: 4.00 }] },
+    { id: "r_d", storeName: "TJ", purchaseDate: "2026-11-10", addedItemIds: ["dm_fish", "dm_masc"], items: [{ id: "dm_fish", name: "연어", price: 12.00 }, { id: "dm_masc", name: "마스카포네 치즈", price: 6.50 }] }
   ];
   var sum = predictInventory(mixItems, mixRcpts, { todayIso: "2026-11-30", dayOffset: 0 });
   assert(sum.stapleBuyEntries.length === 1 && sum.stapleBuyEntries[0].item.id === "st_egg", "꼭 살 것 1개(st_egg)");
-  assert(sum.oneOffBuyEntries.length === 1 && sum.oneOffBuyEntries[0].item.id === "oo_milk", "다시 살까요 1개(oo_milk)");
-  assert(sum.dormantCount === 1 && sum.dormantEntries[0].item.id === "dm_fish", "휴면 1개(dm_fish)");
-  assert(sum.okCount === 1 && approxEq(sum.savedMoney, 9.00, 1e-6), "휴면 품목($12)은 절약액에서 제외되어 savedMoney=$9.00");
+  assert(sum.oneOffBuyEntries.length === 1 && sum.oneOffBuyEntries[0].item.id === "oo_spin", "다시 살까요 1개(oo_spin)");
+  assert(sum.dormantCount === 2, "휴면 2개(연어 + 마스카포네 치즈, got " + sum.dormantCount + ")");
+  assert(sum.okCount === 1 && approxEq(sum.savedMoney, 9.00, 1e-6), "휴면 품목은 절약액에서 제외되어 savedMoney=$9.00");
 });
 
 // ============================================================

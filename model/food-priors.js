@@ -302,9 +302,9 @@
       defaultPackGroup: "weight_g",
       sourceRef: "USDA FoodKeeper (Hard/shredded cheese & butter 3-4w+ refrigerated)",
       keywords: [
-        "치즈", "슬라이스치즈", "모짜렐라", "체다치즈", "크림치즈", "파마산", "리코타", "부라타", "스트링치즈",
+        "치즈", "슬라이스치즈", "모짜렐라", "체다치즈", "크림치즈", "파마산", "리코타", "부라타", "마스카포네", "고르곤졸라", "브리치즈", "까망베르", "염소치즈", "페타치즈", "스트링치즈",
         "버터", "무염버터", "가염버터", "마가린", "기버터",
-        "cheese", "mozzarella", "cheddar", "parmesan", "cream cheese", "butter", "margarine"
+        "cheese", "mozzarella", "cheddar", "parmesan", "cream cheese", "mascarpone", "ricotta", "burrata", "gorgonzola", "brie", "camembert", "feta", "goat cheese", "butter", "margarine"
       ],
       excludeKeywords: ["과자", "볼", "라면", "케이크", "피자", "땅콩버터", "피넛버터", "아몬드버터", "소스"]
     },
@@ -996,11 +996,140 @@
     return base;
   }
 
+  // 상비성(Replenishment Prior) 3단계 — 소진 속도(cycleDays)와 완전히 독립된 재구매 사전확률 축
+  //   - core_staple (0.85): 계란·우유·양파·대파·마늘·두부·쌀·김치·식용유·간장·소금·생수 등
+  //   - regular     (0.50): 일반 식재료 (2회+ 반복 구매 시 개인 상비품으로 자동 승격)
+  //   - specialty   (0.10): 특정 요리/베이킹/디저트용 재료 (마스카포네·리코타·생크림·허브·베이킹·미분류 등)
+  //                         → 1회 구매만으로는 절대 '부족/사야 함' 알림을 띄우지 않음!
+  var VALID_STAPLE_TIERS = ["core_staple", "regular", "specialty"];
+
+  var STAPLE_TIER_PRIORS = {
+    core_staple: 0.85,
+    regular: 0.50,
+    specialty: 0.10
+  };
+
+  var CATEGORY_STAPLE_TIER = {
+    eggs: "core_staple",
+    milk_fresh_dairy: "core_staple",
+    tofu_soy_curd: "core_staple",
+    rice_grains: "core_staple",
+    kimchi_fermented: "core_staple",
+    korean_pastes_jang: "core_staple",
+    cooking_oil: "core_staple",
+    fresh_herbs: "specialty",
+    flour_baking: "specialty",
+    ice_cream_dessert: "specialty",
+    jam_honey_spreads: "specialty",
+    other_grocery: "specialty"
+  };
+
+  // 카테고리 기본값보다 우선해 '필요할 때만 사는 특수/요리 전용 재료(specialty)'로 분류하는 키워드
+  var SPECIALTY_ITEM_KEYWORDS = [
+    // 특수 치즈 · 베이킹/디저트 유제품
+    "마스카포네", "mascarpone", "리코타", "ricotta", "부라타", "burrata", "고르곤졸라", "gorgonzola",
+    "브리치즈", "까망베르", "camembert", "염소치즈", "goat cheese", "페타", "feta", "블루치즈", "blue cheese",
+    "그뤼에르", "gruyere", "에멘탈", "고다치즈", "파르미지아노", "생크림", "휘핑크림", "heavy cream", "whipping cream",
+    "사워크림", "sour cream", "크렘프레슈", "버터밀크", "buttermilk", "연유", "condensed milk", "클로티드크림",
+    // 베이킹 · 디저트 재료
+    "레이디핑거", "ladyfinger", "사보이아르디", "코코아파우더", "cocoa powder", "바닐라익스트랙", "vanilla extract",
+    "베이킹파우더", "baking powder", "베이킹소다", "baking soda", "이스트", "yeast", "젤라틴", "gelatin",
+    "아몬드가루", "almond flour", "슈가파우더", "powdered sugar", "초코칩", "chocolate chip", "마시멜로", "marshmallow",
+    "파이생지", "타르트", "마카롱", "티라미수", "말차파우더",
+    // 특수 허브 · 가니쉬 · 희소 채소
+    "바질", "basil", "로즈마리", "rosemary", "타임", "thyme", "딜", "dill", "민트", "mint", "파슬리", "parsley",
+    "고수", "실란트로", "cilantro", "레몬그라스", "lemongrass", "세이지", "오레가노", "루꼴라", "arugula",
+    "아티초크", "펜넬", "엔다이브", "라디치오", "샬롯", "shallot",
+    // 특정 요리/에스닉/이벤트 식재료
+    "트러플", "truffle", "사프란", "saffron", "케이퍼", "caper", "엔초비", "앤초비", "anchovy",
+    "타히니", "tahini", "코코넛밀크", "coconut milk", "라이스페이퍼", "rice paper", "월남쌈",
+    "피쉬소스", "fish sauce", "타피오카", "tapioca", "가쓰오부시", "bonito", "하몽", "프로슈토", "prosciutto",
+    "살라미", "salami", "파테", "캐비어", "푸아그라", "미소된장", "와사비", "생와사비", "홀그레인",
+    "발사믹", "balsamic", "페스토", "pesto", "살사", "salsa", "후무스", "hummus", "과카몰리", "guacamole",
+    "또띠아", "tortilla", "타코", "나초", "레몬즙", "라임즙", "메이플시럽", "maple syrup", "누텔라", "nutella",
+    "양고기", "lamb", "오리고기", "duck", "전복", "abalone", "랍스터", "lobster", "킹크랩", "대게",
+    "관자", "scallop", "명란", "성게", "장어", "eel"
+  ];
+
+  // core_staple 카테고리 내부에서 맛/기호 변형으로 일반(regular) 취급할 키워드
+  var REGULAR_DOWNGRADE_KEYWORDS = [
+    "초코우유", "딸기우유", "바나나우유", "커피우유", "chocolate milk", "strawberry milk", "banana milk",
+    "메추리알", "quail egg", "훈제란", "구운계란", "반숙란", "두부면", "유부",
+    "퀴노아", "quinoa", "렌틸", "lentil", "고추기름", "chili oil", "들기름"
+  ];
+
+  // regular 카테고리 내부에서 대부분 가정의 핵심 상비품(core_staple)으로 승격할 키워드
+  var CORE_STAPLE_PROMOTE_KEYWORDS = [
+    "양파", "onion", "대파", "green onion", "scallion", "마늘", "다진마늘", "garlic",
+    "감자", "potato", "당근", "carrot",
+    "생수", "삼다수", "mineral water",
+    "양조간장", "진간장", "국간장", "간장", "soy sauce",
+    "소금", "천일염", "salt", "설탕", "sugar", "후추", "black pepper", "고춧가루"
+  ];
+
+  function resolveStapleTier(name, categoryCode, hintTier) {
+    var s = String(name || "").trim().toLowerCase();
+    var sCompact = s.replace(/\s+/g, "");
+    var cat = (typeof categoryCode === "string" && categoryCode.trim()) ? categoryCode.trim().toLowerCase() : "other_grocery";
+    var validHint = (typeof hintTier === "string" && VALID_STAPLE_TIERS.indexOf(hintTier.trim().toLowerCase()) !== -1)
+      ? hintTier.trim().toLowerCase()
+      : null;
+
+    // 1) 품목 단위 특수/요리 전용(specialty) 키워드가 최우선 (예: 마스카포네, 생크림, 바질, 트러플)
+    if (s) {
+      for (var i = 0; i < SPECIALTY_ITEM_KEYWORDS.length; i++) {
+        if (matchesKeyword(s, sCompact, SPECIALTY_ITEM_KEYWORDS[i])) {
+          return { stapleTier: "specialty", staplePrior: STAPLE_TIER_PRIORS.specialty, tierSource: "keyword_specialty" };
+        }
+      }
+      // 2) 맛/기호 변형은 core_staple에서 regular로 하향 (예: 초코우유, 훈제란)
+      for (var d = 0; d < REGULAR_DOWNGRADE_KEYWORDS.length; d++) {
+        if (matchesKeyword(s, sCompact, REGULAR_DOWNGRADE_KEYWORDS[d])) {
+          return { stapleTier: "regular", staplePrior: STAPLE_TIER_PRIORS.regular, tierSource: "keyword_regular" };
+        }
+      }
+      // 3) 핵심 기본 식재료 승격 (양파·대파·마늘·감자·당근·생수·간장·소금·설탕·고춧가루)
+      //    단, 스낵/빵/과자/반찬 카테고리(예: 감자칩, 소금빵, 간장게장)는 오승격 차단
+      var nonStaplePromotableCats = {
+        snacks_crackers: true,
+        bread_bakery: true,
+        fresh_banchan_namul: true,
+        pickled_banchan: true,
+        ice_cream_dessert: true,
+        frozen_dumplings_meals: true,
+        instant_noodles_ramen: true
+      };
+      if (!nonStaplePromotableCats[cat]) {
+        for (var p = 0; p < CORE_STAPLE_PROMOTE_KEYWORDS.length; p++) {
+          if (matchesKeyword(s, sCompact, CORE_STAPLE_PROMOTE_KEYWORDS[p])) {
+            return { stapleTier: "core_staple", staplePrior: STAPLE_TIER_PRIORS.core_staple, tierSource: "keyword_core" };
+          }
+        }
+      }
+    }
+
+    // 4) 카테고리 기본값: core_staple / specialty 는 결정론적 KB 우선
+    var catDefault = CATEGORY_STAPLE_TIER[cat] || "regular";
+    if (catDefault === "core_staple") {
+      return { stapleTier: "core_staple", staplePrior: STAPLE_TIER_PRIORS.core_staple, tierSource: "category_core" };
+    }
+    if (cat !== "other_grocery" && catDefault === "specialty") {
+      return { stapleTier: "specialty", staplePrior: STAPLE_TIER_PRIORS.specialty, tierSource: "category_specialty" };
+    }
+
+    // 5) 롱테일/미분류(other_grocery) 또는 regular 카테고리에서 LLM OCR이 판정한 stapleTier가 있으면 반영
+    if (validHint) {
+      return { stapleTier: validHint, staplePrior: STAPLE_TIER_PRIORS[validHint], tierSource: "llm_hint" };
+    }
+
+    return { stapleTier: catDefault, staplePrior: STAPLE_TIER_PRIORS[catDefault], tierSource: "category_default" };
+  }
+
   // 결정론적 Prior 해석기:
-  //   입력: { name, categoryCode, rawCycleDays, householdSize }
+  //   입력: { name, categoryCode, rawCycleDays, householdSize, stapleTier }
   //   출력: { categoryCode, categoryLabelKo, baseCycleDays, openedShelfLifeDays,
   //           unopenedShelfLifeDays, defaultStorage, baselineSizeAmount,
-  //           baselineSizeGroup, priorSource }
+  //           baselineSizeGroup, stapleTier, staplePrior, priorSource }
   function resolveFoodPrior(input) {
     var opts = input || {};
     var name = String(opts.name || "").trim();
@@ -1048,6 +1177,8 @@
       baseCycle = Math.max(1, Math.min(openedCap, Math.round(baseCycle * hsScale)));
     }
 
+    var tierInfo = resolveStapleTier(name, chosen.code, opts.stapleTier);
+
     return {
       categoryCode: chosen.code,
       categoryLabelKo: chosen.labelKo,
@@ -1057,6 +1188,8 @@
       defaultStorage: VALID_STORAGES.indexOf(chosen.defaultStorage) !== -1 ? chosen.defaultStorage : "fridge",
       baselineSizeAmount: chosen.defaultPackAmount || null,
       baselineSizeGroup: chosen.defaultPackGroup || null,
+      stapleTier: tierInfo.stapleTier,
+      staplePrior: tierInfo.staplePrior,
       sourceRef: chosen.sourceRef || "",
       priorSource: priorSource
     };
@@ -1798,10 +1931,12 @@
   var api = {
     BUILTIN_CATEGORIES: BUILTIN_CATEGORIES,
     VALID_STORAGES: VALID_STORAGES,
+    VALID_STAPLE_TIERS: VALID_STAPLE_TIERS,
     getCategory: getCategory,
     listCategoryCodes: listCategoryCodes,
     listCategories: listCategories,
     inferCategoryByName: inferCategoryByName,
+    resolveStapleTier: resolveStapleTier,
     resolveFoodPrior: resolveFoodPrior,
     applyRemoteCategoryPriors: applyRemoteCategoryPriors,
     resetToBuiltinPriors: resetToBuiltinPriors,

@@ -224,6 +224,18 @@
           "default": null,
           "description": "표준 식료품 카테고리 코드 (Supabase food_categories.code / inventory_items.category_code 대응)"
         },
+        "stapleTier": {
+          "type": ["string", "null"],
+          "enum": ["core_staple", "regular", "specialty", null],
+          "default": null,
+          "description": "상비성 사전확률 티어 (core_staple / regular / specialty)"
+        },
+        "stapleOverride": {
+          "type": ["string", "null"],
+          "enum": ["staple", "occasional", null],
+          "default": null,
+          "description": "사용자 1탭 상비/가끔 고정 오버라이드 (staple=항상 사는 것, occasional=가끔 사는 것)"
+        },
         "boughtDay": {
           "type": "integer",
           "description": "dayOffset 기준 상대 구매일 (파생값: lastPurchaseDate로부터 재계산 대상)"

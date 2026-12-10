@@ -80,11 +80,16 @@
     var rawCategory = (rawItem && typeof rawItem.categoryCode === "string" && rawItem.categoryCode.trim())
       ? rawItem.categoryCode.trim().toLowerCase()
       : null;
+    var rawTier = (rawItem && typeof rawItem.stapleTier === "string")
+      ? rawItem.stapleTier.trim().toLowerCase()
+      : "";
+    var validTier = (rawTier === "core_staple" || rawTier === "regular" || rawTier === "specialty") ? rawTier : null;
 
     var prior = (m && typeof m.resolveFoodPrior === "function")
       ? m.resolveFoodPrior({
           name: name,
           categoryCode: rawCategory,
+          stapleTier: validTier,
           rawCycleDays: (isFinite(cycleNum) && cycleNum >= 1) ? Math.round(cycleNum) : null
         })
       : null;
@@ -121,6 +126,7 @@
       sizeValue: pkg.sizeValue,
       sizeUnit: pkg.sizeUnit,
       categoryCode: prior ? prior.categoryCode : rawCategory,
+      stapleTier: prior && prior.stapleTier ? prior.stapleTier : validTier,
       storageLocation: storageLoc,
       cycleDays: (isFinite(cycleNum) && cycleNum >= 1) ? Math.round(cycleNum) : inferredCycle,
       cycleDaysManual: Boolean(rawItem && rawItem.cycleDaysManual)
@@ -666,6 +672,9 @@
         if (n.categoryCode && (!found.categoryCode || found.categoryCode === "other_grocery")) {
           found.categoryCode = n.categoryCode;
         }
+        if (n.stapleTier && !found.stapleTier) {
+          found.stapleTier = n.stapleTier;
+        }
         if (!found.baselineSizeAmount || !found.baselineSizeGroup) {
           var foundPrior = (model && typeof model.resolveFoodPrior === "function")
             ? model.resolveFoodPrior({ name: found.name, categoryCode: found.categoryCode || n.categoryCode })
@@ -726,6 +735,8 @@
           baselineSizeAmount: resolvedBaseAmt,
           baselineSizeGroup: resolvedBaseGrp,
           categoryCode: n.categoryCode || (itemPrior ? itemPrior.categoryCode : null),
+          stapleTier: n.stapleTier || (itemPrior ? itemPrior.stapleTier : null),
+          stapleOverride: null,
           cycleDays: n.cycleDays || (itemPrior ? itemPrior.baseCycleDays : ((model && model.inferCycleDaysByName) ? model.inferCycleDaysByName(n.name) : 10)),
           cycleDaysManual: Boolean(n.cycleDaysManual),
           storageLocation: n.storageLocation || (itemPrior ? itemPrior.defaultStorage : "fridge"),

@@ -409,37 +409,65 @@
     return { level: 1, label: "거의 다 씀" };
   }
 
+  function receiptContainsItem(receipt, item) {
+    if (!receipt || !item) return false;
+    if (Array.isArray(receipt.addedItemIds) && receipt.addedItemIds.indexOf(item.id) !== -1) return true;
+    if (receipt.prevItemMap && receipt.prevItemMap[item.id]) return true;
+    if (Array.isArray(receipt.items)) {
+      for (var j = 0; j < receipt.items.length; j++) {
+        if (receipt.items[j] && ((receipt.items[j].id && receipt.items[j].id === item.id) || receipt.items[j].name === item.name)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   function countReceiptsForItem(item, receipts) {
     var list = Array.isArray(receipts) ? receipts : [];
     if (!item) return 0;
     var n = 0;
     for (var i = 0; i < list.length; i++) {
-      var r = list[i];
-      if (!r) continue;
-      var hit = (Array.isArray(r.addedItemIds) && r.addedItemIds.indexOf(item.id) !== -1) ||
-        Boolean(r.prevItemMap && r.prevItemMap[item.id]);
-      if (!hit && Array.isArray(r.items)) {
-        for (var j = 0; j < r.items.length; j++) {
-          if (r.items[j] && ((r.items[j].id && r.items[j].id === item.id) || r.items[j].name === item.name)) {
-            hit = true;
-            break;
-          }
-        }
-      }
-      if (hit) n++;
+      if (receiptContainsItem(list[i], item)) n++;
     }
     return n;
   }
 
-  // BTYD(Buy 'Til You Die) 활성 스테이플 감쇠(Dormancy) 모델:
-  // - 소진 확률 P(Depleted)은 단조 증가하지만, 장기간 재구매가 없으면
-  //   "1회성/비정기/식단 변경 품목"일 확률이 커지므로 P(Active)를 주기 배수로 감쇠한다.
-  // - 1회 구매(k<=1): 0.75τ ~ 1.8τ 창구에서만 추천, 초과 시 자동 휴면(dormant).
-  // - 2회 이상 반복 구매(k>=2): 검증된 스테이플로 간주해 3.0τ까지 유지.
+  // 해당 품목의 마지막 구매일 이후, 사용자가 새로 올린 다른 장보기 날짜(미구매 트립) 수를 센다.
+  // 영수증을 한동안 앱에 안 올린 공백(missedTrips=0)을 '안 사는 품목'으로 오인하지 않도록 보정한다.
+  function countMissedTripsSinceItem(item, receipts, asOfDateIso) {
+    if (!Array.isArray(receipts)) return null;
+    if (!item || typeof item.lastPurchaseDate !== "string" || !ISO_DATE_RE.test(item.lastPurchaseDate)) {
+      return 0;
+    }
+    var lastDate = item.lastPurchaseDate;
+    var capDate = (typeof asOfDateIso === "string" && ISO_DATE_RE.test(asOfDateIso)) ? asOfDateIso : "9999-12-31";
+    var seenDates = {};
+    var missed = 0;
+    for (var i = 0; i < receipts.length; i++) {
+      var r = receipts[i];
+      if (!r || typeof r.purchaseDate !== "string" || !ISO_DATE_RE.test(r.purchaseDate)) continue;
+      if (r.purchaseDate <= lastDate || r.purchaseDate > capDate) continue;
+      if (receiptContainsItem(r, item)) continue;
+      if (!seenDates[r.purchaseDate]) {
+        seenDates[r.purchaseDate] = true;
+        missed++;
+      }
+    }
+    return missed;
+  }
+
+  // BTYD(Buy 'Til You Die) + 상비성 Prior(stapleTier) + 이후 장보기 트립 기반 휴면(Dormancy) 모델:
+  // - 물리적 소진(Depleted)과 재구매 의향(NeedToBuy)을 분리한다.
+  // - specialty(마스카포네·생크림·허브·베이킹·미분류) 1회 구매는 소진되어도 '부족'으로 추천하지 않고 휴면 전환.
+  // - core_staple(계란·우유·양파·두부·쌀·김치 등)은 영수증 공백만으로 휴면 강등하지 않는다.
+  // - 2회 이상 반복 구매(k>=2)는 개인 실측 행동으로 Prior를 덮어써 상비품으로 승격한다.
   var DORMANT_MULTIPLIER_ONE_OFF = 1.8;
   var DORMANT_MULTIPLIER_STAPLE = 3.0;
+  var DORMANT_MULTIPLIER_CORE = 3.5;
   var DECAY_LAMBDA_ONE_OFF = 0.85;
   var DECAY_LAMBDA_STAPLE = 0.35;
+  var DECAY_LAMBDA_CORE = 0.25;
 
   function computeActiveStapleState(elapsedDays, effectiveCycleDays, purchaseCount, options) {
     var opts = options || {};
@@ -449,29 +477,96 @@
     var isRecurring = k >= 2;
     var manualBuy = Boolean(opts.manualNeedToBuy);
     var dismissed = Boolean(opts.dismissed);
+    var stapleOverride = (opts.stapleOverride === "staple" || opts.stapleOverride === "occasional") ? opts.stapleOverride : null;
+    var stapleTier = (opts.stapleTier === "core_staple" || opts.stapleTier === "specialty" || opts.stapleTier === "regular")
+      ? opts.stapleTier
+      : "regular";
+    var isDepletedSoon = Boolean(opts.isDepletedSoon);
+    var missedTrips = (typeof opts.missedTrips === "number" && isFinite(opts.missedTrips)) ? opts.missedTrips : null;
 
-    var dormantAfterDays = isRecurring
-      ? Math.max(cycle + 7, Math.round(cycle * DORMANT_MULTIPLIER_STAPLE))
-      : Math.max(cycle + 3, Math.round(cycle * DORMANT_MULTIPLIER_ONE_OFF));
+    var isPinnedStaple = stapleOverride === "staple";
+    var isPinnedOccasional = stapleOverride === "occasional";
+    var isCoreStaple = stapleTier === "core_staple";
+    var isSpecialtyOneOff = (stapleTier === "specialty") && !isRecurring && !isPinnedStaple && !manualBuy;
+
+    var dormantAfterDays;
+    if (isPinnedStaple) {
+      dormantAfterDays = 36500;
+    } else if (isRecurring) {
+      dormantAfterDays = Math.max(cycle + 7, Math.round(cycle * DORMANT_MULTIPLIER_STAPLE));
+    } else if (isCoreStaple) {
+      dormantAfterDays = Math.max(cycle + 14, Math.round(cycle * DORMANT_MULTIPLIER_CORE));
+    } else {
+      dormantAfterDays = Math.max(cycle + 3, Math.round(cycle * DORMANT_MULTIPLIER_ONE_OFF));
+    }
+
+    var isDormant = false;
+    var dormantReason = null;
+
+    if (!manualBuy) {
+      if (isPinnedOccasional) {
+        isDormant = true;
+        dormantReason = "user_occasional";
+      } else if (dismissed) {
+        isDormant = true;
+        dormantReason = "dismissed";
+      } else if (isSpecialtyOneOff && isDepletedSoon) {
+        // 특정 요리/베이킹 1회성 재료(마스카포네 등): 보관 기간 중엔 '보유', 소진 시엔 '부족' 대신 '필요할 때 구매'로 조용히 전환
+        isDormant = true;
+        dormantReason = "specialty_one_off";
+      } else if (!isPinnedStaple) {
+        if (isRecurring) {
+          var recurStaleCap = Math.max(cycle + 45, Math.round(cycle * 5.0));
+          var recurLapsed = missedTrips !== null
+            ? ((elapsed > dormantAfterDays && missedTrips >= 2) || elapsed > recurStaleCap)
+            : (elapsed > dormantAfterDays);
+          if (recurLapsed) {
+            isDormant = true;
+            dormantReason = "lapsed_staple";
+          }
+        } else if (isCoreStaple) {
+          var coreStaleCap = Math.max(cycle + 60, Math.round(cycle * 6.0));
+          var coreLapsed = missedTrips !== null
+            ? ((elapsed > dormantAfterDays && missedTrips >= 3) || elapsed > coreStaleCap)
+            : (elapsed > dormantAfterDays);
+          if (coreLapsed) {
+            isDormant = true;
+            dormantReason = "lapsed_core_staple";
+          }
+        } else {
+          var regStaleCap = Math.max(cycle + 14, Math.round(cycle * 3.0));
+          var regExpired = missedTrips !== null
+            ? ((elapsed > dormantAfterDays && missedTrips >= 2) || elapsed > regStaleCap)
+            : (elapsed > dormantAfterDays);
+          if (regExpired) {
+            isDormant = true;
+            dormantReason = "one_off_expired";
+          }
+        }
+      }
+    }
 
     var pActive = 1.0;
-    if (dismissed && !manualBuy) {
+    if (isDormant) {
       pActive = 0.0;
-    } else if (elapsed > cycle) {
+    } else if (!isPinnedStaple && !manualBuy && elapsed > cycle) {
       var excessCycles = (elapsed - cycle) / cycle;
-      var lambda = isRecurring ? DECAY_LAMBDA_STAPLE : DECAY_LAMBDA_ONE_OFF;
+      var lambda = isRecurring ? DECAY_LAMBDA_STAPLE : (isCoreStaple ? DECAY_LAMBDA_CORE : DECAY_LAMBDA_ONE_OFF);
       pActive = Math.exp(-lambda * excessCycles);
     }
 
-    var isDormant = !manualBuy && (dismissed || elapsed > dormantAfterDays);
+    var effectiveIsStaple = manualBuy || isPinnedStaple || isRecurring || isCoreStaple;
 
     return {
       purchaseCount: k,
-      isRecurringStaple: isRecurring || manualBuy,
+      stapleTier: stapleTier,
+      stapleOverride: stapleOverride,
+      missedTrips: missedTrips,
+      isRecurringStaple: effectiveIsStaple,
       dormantAfterDays: dormantAfterDays,
       pActive: pActive,
       isDormant: isDormant,
-      dormantReason: isDormant ? (dismissed ? "dismissed" : (isRecurring ? "lapsed_staple" : "one_off_expired")) : null
+      dormantReason: dormantReason
     };
   }
 
@@ -499,6 +594,10 @@
       ? opts.purchaseCount
       : (Array.isArray(opts.receipts) ? countReceiptsForItem(item, opts.receipts) : 1);
 
+    var missedTrips = (typeof opts.missedTrips === "number" && isFinite(opts.missedTrips))
+      ? opts.missedTrips
+      : (Array.isArray(opts.receipts) ? countMissedTripsSinceItem(item, opts.receipts, asOfDateIso) : null);
+
     var scaleInfo = computePackageScale(item || {});
     var effectiveCycle = scaleInfo.effectiveCycleDays;
     var belief = computeHsmmBelief(elapsed, effectiveCycle);
@@ -506,14 +605,29 @@
     var manualBuy = Boolean(item && item.manualNeedToBuy);
     var dismissed = Boolean(item && item.dismissed);
 
-    var activeInfo = computeActiveStapleState(elapsed, effectiveCycle, purchaseCount, {
-      manualNeedToBuy: manualBuy,
-      dismissed: dismissed
+    var prior = resolveFoodPrior({
+      name: item && item.name,
+      categoryCode: item && item.categoryCode,
+      stapleTier: (opts.stapleTier || (item && item.stapleTier)) || null
     });
+    var resolvedStapleTier = (prior && prior.stapleTier) ? prior.stapleTier : "regular";
+    var stapleOverride = (item && (item.stapleOverride === "staple" || item.stapleOverride === "occasional"))
+      ? item.stapleOverride
+      : null;
 
     var isDepletedSoon = manualBuy ||
       (belief.pDepleted >= 0.24) ||
       (elapsed >= shortThresholdDay);
+
+    var activeInfo = computeActiveStapleState(elapsed, effectiveCycle, purchaseCount, {
+      manualNeedToBuy: manualBuy,
+      dismissed: dismissed,
+      stapleTier: resolvedStapleTier,
+      stapleOverride: stapleOverride,
+      isDepletedSoon: isDepletedSoon,
+      missedTrips: missedTrips
+    });
+
     var isShort = !activeInfo.isDormant && isDepletedSoon;
     var pBuyNow = activeInfo.isDormant
       ? 0.0
@@ -537,6 +651,9 @@
       pActive: activeInfo.pActive,
       pBuyNow: pBuyNow,
       purchaseCount: activeInfo.purchaseCount,
+      missedTrips: activeInfo.missedTrips,
+      stapleTier: activeInfo.stapleTier,
+      stapleOverride: activeInfo.stapleOverride,
       isRecurringStaple: activeInfo.isRecurringStaple,
       buyTier: buyTier,
       status: status,
@@ -574,7 +691,8 @@
         dayOffset: opts.dayOffset,
         todayIso: opts.todayIso,
         asOfDateIso: opts.asOfDateIso,
-        purchaseCount: rc
+        purchaseCount: rc,
+        receipts: receiptList
       });
       var entry = {
         item: item,
@@ -663,6 +781,7 @@
     predictInventory: predictInventory,
     getHsmmStage: getHsmmStage,
     countReceiptsForItem: countReceiptsForItem,
+    countMissedTripsSinceItem: countMissedTripsSinceItem,
     updateCycleDays: updateCycleDays,
     updateCycleDaysForPurchase: updateCycleDaysForPurchase,
     daysBetweenIso: daysBetweenIso,

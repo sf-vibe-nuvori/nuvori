@@ -637,6 +637,42 @@ async function runAll() {
     "새 기기 로드 시 정규화 name('우유') + 원문 rawName('KS ORG WHOLE MLK 64OZ') 모두 무손실 복원");
   console.log("  -> OK\n");
 
+  // 8) stapleOverride / stapleTier 클라이언트 사이드카 영속성 (Supabase 재로드 후에도 유지 + 로그아웃 시 클린업)
+  console.log("LocalStorage & SupabaseAdapter — stapleOverride/stapleTier 유지 및 로그아웃 초기화");
+  var spMem = makeMemoryStorage();
+  var spSb = makeMockSupabase({ schemaMissing: false });
+  var spStore = storeLib.createStore({
+    storage: spMem,
+    getSupabaseClient: function () { return spSb; },
+    getSession: function () { return cleanSession; }
+  });
+  await spStore.onSessionChange(cleanSession, 0, "2026-12-10");
+  await spStore.saveSync({
+    items: [
+      { id: "mc_1", name: "마스카포네 치즈", price: 6.49, lastPurchaseDate: "2026-11-20", cycleDays: 21, boughtDay: -20, stapleTier: "specialty", stapleOverride: "occasional" },
+      { id: "eg_1", name: "계란", price: 5.99, lastPurchaseDate: "2026-11-15", cycleDays: 12, boughtDay: -25, stapleTier: "core_staple", stapleOverride: "staple" }
+    ],
+    receipts: []
+  }, { subMode: "inventory", recipeMode: "list", dayOffset: 0 }, "2026-12-10");
+  // 동일 브라우저 재시작(새 Store 인스턴스로 Supabase 로드) → stapleOverride/stapleTier 복원!
+  var spStoreReload = storeLib.createStore({
+    storage: spMem,
+    getSupabaseClient: function () { return spSb; },
+    getSession: function () { return cleanSession; }
+  });
+  var spReloadRes = await spStoreReload.onSessionChange(cleanSession, 0, "2026-12-10");
+  var reMc = spReloadRes.state.items.find(function (x) { return x.id === "mc_1"; });
+  var reEg = spReloadRes.state.items.find(function (x) { return x.id === "eg_1"; });
+  assert(reMc && reMc.stapleOverride === "occasional" && reMc.stapleTier === "specialty",
+    "Supabase 재로드 후에도 마스카포네 stapleOverride='occasional' 유지");
+  assert(reEg && reEg.stapleOverride === "staple" && reEg.stapleTier === "core_staple",
+    "Supabase 재로드 후에도 계란 stapleOverride='staple' 유지");
+  // 로그아웃 시 사이드카 캐시 클린업
+  await spStoreReload.onSessionChange(null, 0, "2026-12-10");
+  assert(!spMem.getItem("nuvori_staple_prefs_v1") || spMem.getItem("nuvori_staple_prefs_v1") === "{}",
+    "로그아웃 시 staple_prefs 캐시 안전 초기화");
+  console.log("  -> OK\n");
+
   console.log("========================================");
   console.log("총 " + (passed + failed) + " assertions — 통과 " + passed + ", 실패 " + failed);
   if (failed > 0) process.exit(1);

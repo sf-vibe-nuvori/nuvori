@@ -2286,7 +2286,8 @@
         return window.NuvoriModel.evaluateItemAtDate(item, {
           dayOffset: state.dayOffset,
           todayIso: getTodayIso(),
-          purchaseCount: countReceiptsForItem(item)
+          purchaseCount: countReceiptsForItem(item),
+          receipts: state.receipts
         });
       }
 
@@ -2700,7 +2701,8 @@
           var ev = window.NuvoriModel.evaluateItemAtDate(state.items[i], {
             dayOffset: dayOffset,
             todayIso: todayIso,
-            purchaseCount: countReceiptsForItem(state.items[i])
+            purchaseCount: countReceiptsForItem(state.items[i]),
+            receipts: state.receipts
           });
           if (ev.isShort) shortItems.push(state.items[i]);
         }
@@ -4184,7 +4186,7 @@
           }
 
           appendBuyTier(
-            "🔁 꼭 살 것 · 반복 구매 / 직접 추가 (" + summary.stapleBuyEntries.length + ")",
+            "🔁 꼭 살 것 · 상비 / 반복 구매 (" + summary.stapleBuyEntries.length + ")",
             summary.stapleBuyEntries,
             false
           );
@@ -4382,16 +4384,15 @@
           } else {
             outClass = ev.isDormant ? "rpill" : (ev.isShort ? "rpill rpill-warn" : "rpill");
             outText = ev.isDormant
-              ? (ev.dormantReason === "dismissed" ? "숨김" : "가끔 구매")
+              ? (ev.dormantReason === "dismissed"
+                  ? "숨김"
+                  : (ev.dormantReason === "specialty_one_off" ? "필요할 때 구매" : "가끔 구매"))
               : (remain === 0 ? "지금 소진" : "약 " + remain + "일 후");
           }
           outCell.appendChild(el("span", outClass, outText));
           row.appendChild(outCell);
 
-          var basisCell = el(
-            "div",
-            (rc > 0 || ev.isDormant) ? "cons-cell-basis cons-basis" : "cons-cell-basis cons-cell-basis-static cons-basis"
-          );
+          var basisCell = el("div", "cons-cell-basis cons-basis");
           if (rc > 0) {
             var hasAnyImg = matchedReceipts.some(function(r) { return Boolean(r && r.imagePath); });
             var basisBtn = el(
@@ -4418,11 +4419,23 @@
               });
             })(item, matchedReceipts, basisBtn);
             basisCell.appendChild(basisBtn);
-          } else if (!ev.isDormant) {
-            basisCell.textContent = item.isManuallyAdded ? "직접 추가" : "기본 추정";
           }
 
           if (ev.isDormant) {
+            var pinStapleBtn = el("button", "btn-sm", "⭐ 상비로");
+            pinStapleBtn.type = "button";
+            pinStapleBtn.title = "항상 사는 상비 품목으로 고정 (부족 알림 켜기)";
+            (function(targetItem) {
+              pinStapleBtn.addEventListener("click", function() {
+                targetItem.stapleOverride = "staple";
+                targetItem.dismissed = false;
+                showToast("⭐ '" + targetItem.name + "'을(를) 항상 사는 상비 품목으로 고정했어요.");
+                renderAll();
+                persistDomainState();
+              });
+            })(item);
+            basisCell.appendChild(pinStapleBtn);
+
             var reactivateBtn = el("button", "btn-sm", "다시 담기");
             reactivateBtn.type = "button";
             (function(targetItem) {
@@ -4436,6 +4449,28 @@
               });
             })(item);
             basisCell.appendChild(reactivateBtn);
+          } else {
+            var isPinned = item.stapleOverride === "staple";
+            var toggleStapleBtn = el("button", "btn-sm", isPinned ? "⭐ 상비" : "가끔");
+            toggleStapleBtn.type = "button";
+            toggleStapleBtn.title = isPinned
+              ? "상비 고정됨 — 누르면 '가끔 사는 것들'로 옮깁니다"
+              : "'가끔 사는 것들'로 옮기고 부족 알림을 끕니다";
+            toggleStapleBtn.setAttribute(
+              "aria-label",
+              item.name + (isPinned ? " 상비 고정 해제 및 가끔 사는 것으로 옮기기" : " 가끔 사는 것으로 옮기기")
+            );
+            (function(targetItem) {
+              toggleStapleBtn.addEventListener("click", function() {
+                targetItem.stapleOverride = "occasional";
+                targetItem.manualNeedToBuy = false;
+                targetItem.checkedForOrder = false;
+                showToast("💤 '" + targetItem.name + "'을(를) '가끔 사는 것들'로 옮겼어요. 이제 부족 알림에 뜨지 않아요.");
+                renderAll();
+                persistDomainState();
+              });
+            })(item);
+            basisCell.appendChild(toggleStapleBtn);
           }
           row.appendChild(basisCell);
 
