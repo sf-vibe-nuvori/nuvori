@@ -110,7 +110,7 @@ values
   ('refrigerated_condiments', '마요네즈 · 케첩 · 드레싱', 'fridge'::public.storage_location, 45, 60, 180, 400, 'weight_g', 'USDA FoodKeeper (Opened mayonnaise 2m refrigerated; dressings 1-3m)'),
   ('dry_spices_seasonings', '소금 · 설탕 · 후추 · 고춧가루 · 향신료', 'pantry'::public.storage_location, 60, 180, 730, 250, 'weight_g', 'USDA FoodKeeper (Spices/salt/sugar 1-2y+ pantry) & 가구 소비주기'),
   ('jam_spreads_honey', '잼 · 땅콩버터 · 꿀 · 스프레드', 'fridge'::public.storage_location, 45, 90, 365, 350, 'weight_g', 'USDA FoodKeeper (Opened jam/jelly 3-6m fridge; peanut butter 2-3m)'),
-  ('other_grocery', '기타 식료품', 'fridge'::public.storage_location, 10, 30, 60, null, null, 'Nuvori Default Grocery Prior (Uncategorized Cap 30d)')
+  ('other_grocery', '기타 식료품', 'pantry'::public.storage_location, 10, 30, 60, null, null, 'Nuvori Default Grocery Prior (Uncategorized Cap 30d)')
 on conflict (code) do update
 set
   label_ko                 = excluded.label_ko,

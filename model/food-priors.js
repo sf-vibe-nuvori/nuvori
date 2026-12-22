@@ -56,7 +56,7 @@
         "고수", "실란트로", "바질", "파슬리", "로즈마리", "민트", "타임", "딜", "대파", "쪽파", "실파",
         "cilantro", "basil", "parsley", "rosemary", "mint", "thyme", "green onion", "scallion", "chive"
       ],
-      excludeKeywords: ["건조", "분말", "가루", "페스토", "소스", "차", "티백"]
+      excludeKeywords: ["건조", "분말", "가루", "페스토", "소스", "차", "티백", "껌", "gum", "스피어민트", "spearmint", "페퍼민트", "peppermint", "치약", "사탕", "캔디", "초코", "아이스크림"]
     },
     {
       code: "sprouts_bean",
@@ -98,10 +98,10 @@
       defaultPackGroup: "weight_g",
       sourceRef: "USDA FoodKeeper (Strawberries/Berries 3-7d refrigerated)",
       keywords: [
-        "딸기", "블루베리", "라즈베리", "블랙베리", "체리", "포도", "샤인머스캣", "무화과",
-        "strawberry", "strawberries", "blueberry", "blueberries", "raspberry", "blackberry", "berries", "cherry", "grapes"
+        "딸기", "블루베리", "라즈베리", "블랙베리", "체리", "포도", "청포도", "적포도", "샤인머스캣", "샤인머스켓", "머스캣", "머스켓", "캔디스냅", "캔디 스냅", "무화과", "구아바",
+        "strawberry", "strawberries", "blueberry", "blueberries", "raspberry", "blackberry", "berries", "cherry", "grape", "grapes", "muscat", "candy snap", "fig", "figs", "guava"
       ],
-      excludeKeywords: ["냉동", "잼", "주스", "요거트", "우유", "건포도", "시럽", "맛"]
+      excludeKeywords: ["냉동", "잼", "주스", "요거트", "우유", "건포도", "시럽", "맛", "빵", "bread", "케이크", "cake", "머핀", "muffin", "파이", "pie", "타르트", "쿠키", "cookie", "크래커", "cracker", "초코", "초콜릿", "chocolate", "tru fru", "트루프루"]
     },
     {
       code: "stone_tropical_fruit",
@@ -117,7 +117,7 @@
         "아보카도", "바나나", "복숭아", "자두", "망고", "파인애플", "키위", "멜론", "수박", "참외", "감", "홍시",
         "avocado", "banana", "peach", "plum", "mango", "pineapple", "kiwi", "melon", "watermelon", "papaya"
       ],
-      excludeKeywords: ["냉동", "주스", "칩", "말린", "건조", "통조림", "우유", "오일", "기름"]
+      excludeKeywords: ["냉동", "주스", "칩", "말린", "건조", "통조림", "우유", "오일", "기름", "빵", "bread", "케이크", "cake", "소시지", "sausage", "saus", "소스", "sauce", "초코", "초콜릿", "chocolate", "타코", "taco"]
     },
     {
       code: "hard_fruit",
@@ -130,10 +130,10 @@
       defaultPackGroup: "weight_g",
       sourceRef: "USDA FoodKeeper (Apples/Citrus 2-4w refrigerated)",
       keywords: [
-        "사과", "배", "오렌지", "귤", "감귤", "한라봉", "천혜향", "레몬", "라임", "자몽", "석류",
-        "apple", "pear", "orange", "mandarin", "tangerine", "lemon", "lime", "grapefruit", "citrus"
+        "사과", "배", "오렌지", "귤", "감귤", "만다린", "한라봉", "천혜향", "레드향", "레몬", "라임", "자몽", "석류", "단감", "대봉감",
+        "apple", "pear", "orange", "mandarin", "tangerine", "clementine", "satsuma", "lemon", "lime", "grapefruit", "citrus", "persimmon"
       ],
-      excludeKeywords: ["주스", "식초", "잼", "청", "차", "탄산", "맛", "배추", "배달"]
+      excludeKeywords: ["주스", "식초", "잼", "청", "차", "탄산", "맛", "배추", "배달", "빵", "bread", "케이크", "cake", "파이", "pie", "타르트", "소스", "sauce"]
     },
     {
       code: "fruiting_veg",
@@ -146,11 +146,11 @@
       defaultPackGroup: "weight_g",
       sourceRef: "USDA FoodKeeper (Tomatoes/Cucumbers/Peppers 5-10d)",
       keywords: [
-        "토마토", "방울토마토", "오이", "애호박", "단호박", "주키니", "가지", "파프리카", "피망",
+        "토마토", "방울토마토", "로마토마토", "오이", "애호박", "단호박", "주키니", "가지", "파프리카", "피망",
         "청양고추", "풋고추", "오이고추", "고추", "옥수수", "콩깍지", "완두콩",
         "tomato", "cucumber", "zucchini", "eggplant", "bell pepper", "jalapeno", "chili pepper", "squash", "corn"
       ],
-      excludeKeywords: ["소스", "케첩", "페이스트", "통조림", "고추장", "고춧가루", "피클", "오이지", "장아찌", "냉동"]
+      excludeKeywords: ["소스", "케첩", "페이스트", "통조림", "고추장", "고춧가루", "피클", "오이지", "장아찌", "냉동", "주스", "juice"]
     },
     {
       code: "cruciferous_stalk_veg",
@@ -214,11 +214,11 @@
       defaultPackGroup: "weight_g",
       sourceRef: "USDA FoodKeeper (Fresh poultry 1-2d, beef/pork 3-5d refrigerated)",
       keywords: [
-        "삼겹살", "목살", "항정살", "앞다리살", "돼지고기", "돈육", "대패삼겹", "소고기", "한우", "불고기",
-        "등심", "안심", "차돌박이", "양지", "갈비", "다짐육", "닭가슴살", "닭다리", "닭안심", "닭고기", "생닭", "오리고기", "고기",
-        "pork", "beef", "chicken", "turkey", "steak", "ground beef", "ground pork", "ribeye", "brisket", "meat"
+        "삼겹살", "목살", "항정살", "앞다리살", "돼지고기", "돈육", "대패삼겹", "소고기", "한우", "와규", "불고기",
+        "등심", "안심", "차돌박이", "양지", "갈비", "다짐육", "햄버거패티", "햄버거 패티", "닭가슴살", "닭다리", "닭안심", "닭고기", "생닭", "오리고기", "고기",
+        "pork", "beef", "wagyu", "chicken", "turkey", "steak", "ground beef", "ground pork", "hamburger patty", "ribeye", "brisket", "meat"
       ],
-      excludeKeywords: ["냉동", "육수", "라면", "만두", "통조림", "스팸", "소시지", "햄", "베이컨", "육포", "소스", "양념", "고기만두"]
+      excludeKeywords: ["냉동", "육수", "라면", "만두", "통조림", "스팸", "소시지", "sausage", "saus", "햄", "베이컨", "육포", "소스", "양념", "고기만두", "타코", "taco", "tacos", "버거", "burger", "너겟", "nugget", "스트립", "strip", "키트", "kit", "도시락", "샐러드"]
     },
     {
       code: "deli_ham_sausage",
@@ -232,7 +232,7 @@
       sourceRef: "USDA FoodKeeper (Opened bacon/sausage/deli meat 5-7d; 식약처 냉장가공육)",
       keywords: [
         "베이컨", "소시지", "비엔나", "프랑크", "후랑크", "슬라이스햄", "김밥햄", "샌드위치햄", "로인햄", "살라미", "페퍼로니", "프로슈토", "훈제오리",
-        "bacon", "sausage", "hot dog", "deli ham", "turkey breast", "salami", "pepperoni", "prosciutto", "bologna"
+        "bacon", "sausage", "saus", "sausg", "hot dog", "deli ham", "turkey breast", "salami", "pepperoni", "prosciutto", "bologna"
       ],
       excludeKeywords: ["스팸", "리챔", "런천미트", "통조림", "캔"]
     },
@@ -302,9 +302,9 @@
       defaultPackGroup: "weight_g",
       sourceRef: "USDA FoodKeeper (Hard/shredded cheese & butter 3-4w+ refrigerated)",
       keywords: [
-        "치즈", "슬라이스치즈", "모짜렐라", "체다치즈", "크림치즈", "파마산", "리코타", "부라타", "마스카포네", "고르곤졸라", "브리치즈", "까망베르", "염소치즈", "페타치즈", "스트링치즈",
-        "버터", "무염버터", "가염버터", "마가린", "기버터",
-        "cheese", "mozzarella", "cheddar", "parmesan", "cream cheese", "mascarpone", "ricotta", "burrata", "gorgonzola", "brie", "camembert", "feta", "goat cheese", "butter", "margarine"
+        "치즈", "슬라이스치즈", "모짜렐라", "체다치즈", "크림치즈", "파마산", "리코타", "부라타", "마스카포네", "하바티", "고르곤졸라", "브리치즈", "까망베르", "염소치즈", "페타치즈", "스트링치즈", "크렘프레슈", "크렘 프레슈",
+        "버터", "무염버터", "가염버터", "발효버터", "마가린", "기버터",
+        "cheese", "mozzarella", "cheddar", "parmesan", "cream cheese", "mascarpone", "ricotta", "burrata", "havarti", "creme fraiche", "cremefraiche", "gorgonzola", "brie", "camembert", "feta", "goat cheese", "butter", "cultured butter", "margarine"
       ],
       excludeKeywords: ["과자", "볼", "라면", "케이크", "피자", "땅콩버터", "피넛버터", "아몬드버터", "소스"]
     },
@@ -358,7 +358,8 @@
         "나물", "무침", "시금치나물", "콩나물무침", "고사리", "도라지", "진미채", "오징어채", "멸치볶음",
         "장조림", "연근조림", "콩자반", "메추리알조림", "간장게장", "양념게장", "게장", "새우장",
         "젓갈", "명란젓", "오징어젓", "낙지젓", "창난젓", "계란말이", "잡채", "김밥", "도시락", "샐러드팩",
-        "banchan", "namul", "jeotgal", "prepared salad", "deli side"
+        "타코", "타코키트", "스트리트 타코", "델리", "샌드위치",
+        "banchan", "namul", "jeotgal", "prepared salad", "deli side", "street tacos", "taco kit", "sandwich"
       ],
       excludeKeywords: ["액젓", "까나리액젓", "멸치액젓", "참치액"]
     },
@@ -388,8 +389,8 @@
       defaultPackGroup: "weight_g",
       sourceRef: "USDA FoodKeeper (Commercial bread 5-7d pantry)",
       keywords: [
-        "식빵", "모닝빵", "바게트", "베이글", "크루아상", "크로와상", "호밀빵", "통밀빵", "토르티야", "또띠아", "난", "피타", "빵", "케이크", "머핀", "도넛",
-        "bread", "bagel", "baguette", "croissant", "tortilla", "pita", "bun", "roll", "muffin", "brioche", "sourdough"
+        "식빵", "모닝빵", "바게트", "베이글", "크루아상", "크로와상", "호밀빵", "통밀빵", "브리오슈", "번", "토르티야", "또띠아", "난", "피타", "빵", "케이크", "머핀", "도넛", "레이디핑거",
+        "bread", "bagel", "baguette", "croissant", "tortilla", "pita", "bun", "buns", "roll", "muffin", "brioche", "sourdough", "ladyfinger", "ladyfi"
       ],
       excludeKeywords: ["빵가루", "냉동", "믹스", "호빵"]
     },
@@ -501,7 +502,7 @@
       defaultPackAmount: 500,
       defaultPackGroup: "volume_ml",
       sourceRef: "USDA FoodKeeper (Ice cream 2-3m freezer)",
-      keywords: ["아이스크림", "하겐다즈", "벤앤제리스", "젤라또", "샤베트", "빙수", "아이스바", "ice cream", "gelato", "sorbet", "popsicle"],
+      keywords: ["아이스크림", "하겐다즈", "벤앤제리스", "젤라또", "샤베트", "빙수", "아이스바", "트루프루", "초코베리", "초코 베리", "ice cream", "gelato", "sorbet", "popsicle", "tru fru"],
       excludeKeywords: []
     },
 
@@ -770,7 +771,7 @@
     {
       code: "other_grocery",
       labelKo: "기타 식료품",
-      defaultStorage: "fridge",
+      defaultStorage: "pantry",
       baseCycleDays: 10,
       openedShelfLifeDays: 30,
       unopenedShelfLifeDays: 60,
@@ -937,7 +938,52 @@
     return false;
   }
 
-  // 품목명 → 가장 구체적인 카테고리 추론 (최장 키워드 매칭 + 부정어 가드)
+  // 완제품·가공 형태 카테고리: 복합 품목명(예: "체리 무화과 빵", "파인애플 소시지", "사과 주스")에서
+  // 원재료 과일/채소/생고기보다 최종 제품 형태가 우선 매칭되도록 가산점을 부여한다.
+  var PRODUCT_FORM_CATEGORIES = {
+    bread_bakery: true,
+    deli_ham_sausage: true,
+    beverages_juice_soda: true,
+    liquid_condiments_sauces: true,
+    refrigerated_condiments: true,
+    jam_spreads_honey: true,
+    frozen_dumplings_meals: true,
+    frozen_meat_seafood: true,
+    frozen_veg_fruit: true,
+    ice_cream_dessert: true,
+    snacks_crackers: true,
+    fresh_banchan_namul: true,
+    pickled_banchan: true,
+    kimchi_fermented: true,
+    instant_noodles_ramen: true,
+    dried_pasta_noodles: true,
+    canned_fish_meat: true,
+    canned_veg_beans: true,
+    flour_baking: true
+  };
+
+  function hasExcludeKeywordMatch(cat, s, sCompact) {
+    if (!cat || !Array.isArray(cat.excludeKeywords)) return false;
+    for (var e = 0; e < cat.excludeKeywords.length; e++) {
+      var ex = String(cat.excludeKeywords[e] || "").toLowerCase();
+      if (ex && matchesKeyword(s, sCompact, ex)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function hasPositiveKeywordMatch(cat, s, sCompact) {
+    if (!cat || !Array.isArray(cat.keywords) || cat.keywords.length === 0) return false;
+    if (hasExcludeKeywordMatch(cat, s, sCompact)) return false;
+    for (var k = 0; k < cat.keywords.length; k++) {
+      var kw = String(cat.keywords[k] || "").toLowerCase();
+      if (kw && matchesKeyword(s, sCompact, kw)) return true;
+    }
+    return false;
+  }
+
+  // 품목명 → 가장 구체적인 카테고리 추론 (최장 키워드 매칭 + 헤드명사/완제품 우선 + 부정어 가드)
   function inferCategoryByName(name) {
     var s = String(name || "").trim().toLowerCase();
     if (!s) return null;
@@ -953,24 +999,17 @@
         continue;
       }
 
-      var excluded = false;
-      if (Array.isArray(cat.excludeKeywords)) {
-        for (var e = 0; e < cat.excludeKeywords.length; e++) {
-          var ex = String(cat.excludeKeywords[e] || "").toLowerCase();
-          if (ex && matchesKeyword(s, sCompact, ex)) {
-            excluded = true;
-            break;
-          }
-        }
-      }
-      if (excluded) continue;
+      if (hasExcludeKeywordMatch(cat, s, sCompact)) continue;
 
       for (var k = 0; k < cat.keywords.length; k++) {
         var kw = String(cat.keywords[k] || "").toLowerCase();
         if (!kw) continue;
         if (matchesKeyword(s, sCompact, kw)) {
           // 더 긴(구체적인) 키워드 매칭에 높은 점수 부여 (예: "꼬들무" > "무", "올리브유" > "올리브")
-          var score = kw.length * 10 + (s === kw ? 50 : 0);
+          var kwCompact = kw.replace(/\s+/g, "");
+          var isHeadSuffix = (s.length >= kw.length && s.slice(s.length - kw.length) === kw) ||
+            (kwCompact.length >= 1 && sCompact.length >= kwCompact.length && sCompact.slice(sCompact.length - kwCompact.length) === kwCompact);
+          var score = kw.length * 10 + (s === kw ? 50 : 0) + (isHeadSuffix ? 25 : 0) + (PRODUCT_FORM_CATEGORIES[cat.code] ? 15 : 0);
           if (score > bestScore) {
             bestScore = score;
             bestCat = cat;
@@ -1020,7 +1059,7 @@
     fresh_herbs: "specialty",
     flour_baking: "specialty",
     ice_cream_dessert: "specialty",
-    jam_honey_spreads: "specialty",
+    jam_spreads_honey: "specialty",
     other_grocery: "specialty"
   };
 
@@ -1030,14 +1069,14 @@
     "마스카포네", "mascarpone", "리코타", "ricotta", "부라타", "burrata", "고르곤졸라", "gorgonzola",
     "브리치즈", "까망베르", "camembert", "염소치즈", "goat cheese", "페타", "feta", "블루치즈", "blue cheese",
     "그뤼에르", "gruyere", "에멘탈", "고다치즈", "파르미지아노", "생크림", "휘핑크림", "heavy cream", "whipping cream",
-    "사워크림", "sour cream", "크렘프레슈", "버터밀크", "buttermilk", "연유", "condensed milk", "클로티드크림",
+    "사워크림", "sour cream", "크렘프레슈", "creme fraiche", "cremefraiche", "버터밀크", "buttermilk", "연유", "condensed milk", "클로티드크림",
     // 베이킹 · 디저트 재료
     "레이디핑거", "ladyfinger", "사보이아르디", "코코아파우더", "cocoa powder", "바닐라익스트랙", "vanilla extract",
     "베이킹파우더", "baking powder", "베이킹소다", "baking soda", "이스트", "yeast", "젤라틴", "gelatin",
     "아몬드가루", "almond flour", "슈가파우더", "powdered sugar", "초코칩", "chocolate chip", "마시멜로", "marshmallow",
-    "파이생지", "타르트", "마카롱", "티라미수", "말차파우더",
-    // 특수 허브 · 가니쉬 · 희소 채소
-    "바질", "basil", "로즈마리", "rosemary", "타임", "thyme", "딜", "dill", "민트", "mint", "파슬리", "parsley",
+    "파이생지", "타르트", "마카롱", "티라미수", "말차파우더", "트루프루", "tru fru",
+    // 특수 허브 · 가니쉬 · 희소 채소 (단, 민트는 스피어민트/페퍼민트 오매칭 방지를 위해 별도 경계 매칭)
+    "바질", "basil", "로즈마리", "rosemary", "타임", "thyme", "딜", "dill", "생민트", "애플민트", "민트잎", "fresh mint", "파슬리", "parsley",
     "고수", "실란트로", "cilantro", "레몬그라스", "lemongrass", "세이지", "오레가노", "루꼴라", "arugula",
     "아티초크", "펜넬", "엔다이브", "라디치오", "샬롯", "shallot",
     // 특정 요리/에스닉/이벤트 식재료
@@ -1055,7 +1094,8 @@
   var REGULAR_DOWNGRADE_KEYWORDS = [
     "초코우유", "딸기우유", "바나나우유", "커피우유", "chocolate milk", "strawberry milk", "banana milk",
     "메추리알", "quail egg", "훈제란", "구운계란", "반숙란", "두부면", "유부",
-    "퀴노아", "quinoa", "렌틸", "lentil", "고추기름", "chili oil", "들기름"
+    "퀴노아", "quinoa", "렌틸", "lentil", "고추기름", "chili oil", "들기름",
+    "흑설탕", "코쿠토", "kokuto", "dark brown sugar", "바닐라설탕"
   ];
 
   // regular 카테고리 내부에서 대부분 가정의 핵심 상비품(core_staple)으로 승격할 키워드
@@ -1081,6 +1121,16 @@
         if (matchesKeyword(s, sCompact, SPECIALTY_ITEM_KEYWORDS[i])) {
           return { stapleTier: "specialty", staplePrior: STAPLE_TIER_PRIORS.specialty, tierSource: "keyword_specialty" };
         }
+      }
+      // 생허브 "민트"는 스피어민트 껌·페퍼민트 티·민트초코 오매칭을 막기 위해 단독 단어 + 비스낵/음료일 때만 specialty
+      if (
+        cat !== "snacks_crackers" &&
+        cat !== "beverages_juice_soda" &&
+        cat !== "coffee_tea" &&
+        cat !== "ice_cream_dessert" &&
+        (matchesExactWord(s, "민트") || matchesExactWord(s, "mint"))
+      ) {
+        return { stapleTier: "specialty", staplePrior: STAPLE_TIER_PRIORS.specialty, tierSource: "keyword_specialty" };
       }
       // 2) 맛/기호 변형은 core_staple에서 regular로 하향 (예: 초코우유, 훈제란)
       for (var d = 0; d < REGULAR_DOWNGRADE_KEYWORDS.length; d++) {
@@ -1139,11 +1189,30 @@
 
     var byCode = (reqCode && categoryMap[reqCode]) ? categoryMap[reqCode] : null;
     var byName = name ? inferCategoryByName(name) : null;
+    var nameLower = name.toLowerCase();
+    var nameCompact = nameLower.replace(/\s+/g, "");
 
     var chosen = null;
     var priorSource = "fallback";
 
-    if (byCode && byCode.code !== "other_grocery") {
+    // 기존 저장/OCR categoryCode가 품목명과 정면 충돌하는 경우(예: "체리 무화과 빵"에 soft_berries,
+    // "포도/만다린"에 stone_tropical_fruit, "파인애플 소시지"에 liquid_condiments_sauces) byName으로 안전 교정
+    var codeContradictedByName = false;
+    if (byCode && byCode.code !== "other_grocery" && byName && byName.code !== byCode.code) {
+      if (hasExcludeKeywordMatch(byCode, nameLower, nameCompact)) {
+        codeContradictedByName = true;
+      } else if (
+        !hasPositiveKeywordMatch(byCode, nameLower, nameCompact) &&
+        (
+          PRODUCT_FORM_CATEGORIES[byName.code] ||
+          (byCode.code === "stone_tropical_fruit" && (byName.code === "soft_berries" || byName.code === "hard_fruit"))
+        )
+      ) {
+        codeContradictedByName = true;
+      }
+    }
+
+    if (byCode && byCode.code !== "other_grocery" && !codeContradictedByName) {
       chosen = byCode;
       priorSource = (byCode.observedSampleCount >= 5 && byCode.observedMedianCycleDays !== null)
         ? "db_calibrated"
@@ -1223,10 +1292,10 @@
     "배추", "총각", "알타리", "열무", "깍두기", "파김치", "갓김치", "백김치", "물김치", "동치미", "묵은지",
     "매운", "순한", "안매운", "불닭", "짜장", "치즈", "김치만두", "고기만두", "물만두", "군만두", "왕교자",
     "진라면", "신라면", "너구리", "짜파게티", "안성탕면", "비빔면", "삼양라면",
-    "삼겹살", "목살", "항정살", "앞다리", "등심", "안심", "차돌", "갈비", "닭가슴살", "닭다리", "다짐육",
+    "삼겹살", "목살", "항정살", "앞다리", "등심", "안심", "차돌", "갈비", "닭가슴살", "닭다리", "다짐육", "패티", "햄버거", "와규", "로스트",
     "간장게장", "양념게장", "진간장", "국간장", "양조간장", "참기름", "들기름", "올리브", "아보카도", "카놀라",
     "고추장", "된장", "쌈장", "청국장",
-    "chocolate", "strawberry", "vanilla", "banana", "skim", "lowfat", "oat", "almond", "soy", "spicy", "mild", "greek"
+    "chocolate", "strawberry", "vanilla", "banana", "skim", "lowfat", "oat", "almond", "soy", "spicy", "mild", "greek", "patty", "wagyu", "roast"
   ];
 
   function isBasicStapleCategory(categoryCode) {
@@ -1374,8 +1443,10 @@
       { canonical: "블루베리", keys: ["블루베리", "blueberry"] },
       { canonical: "라즈베리", keys: ["라즈베리", "raspberry"] },
       { canonical: "블랙베리", keys: ["블랙베리", "blackberry"] },
-      { canonical: "샤인머스캣", keys: ["샤인머스캣", "샤인머스켓"] },
-      { canonical: "포도", keys: ["포도", "grape"] },
+      { canonical: "샤인머스캣", keys: ["샤인머스캣", "샤인머스켓", "머스캣", "머스켓", "shine muscat", "shn msct", "muscat"] },
+      { canonical: "포도", keys: ["포도", "청포도", "적포도", "캔디 스냅", "캔디스냅", "로열 포도", "candy snap", "royal grape", "grape", "grapes"] },
+      { canonical: "무화과", keys: ["무화과", "figs", "fig"] },
+      { canonical: "구아바", keys: ["구아바", "guava"] },
       { canonical: "체리", keys: ["체리", "cherry"] }
     ],
     stone_tropical_fruit: [
@@ -1394,7 +1465,7 @@
       { canonical: "사과", keys: ["사과", "부사", "후지", "apple"] },
       { canonical: "배", keys: ["신고배", "황금배", "asian pear", "pear"], exactWord: "배" },
       { canonical: "오렌지", keys: ["오렌지", "네이블", "orange"] },
-      { canonical: "귤", keys: ["감귤", "한라봉", "천혜향", "레드향", "노지귤", "tangerine", "mandarin", "clementine"], exactWord: "귤" },
+      { canonical: "귤", keys: ["감귤", "만다린", "한라봉", "천혜향", "레드향", "노지귤", "tangerine", "mandarin", "clementine", "satsuma"], exactWord: "귤" },
       { canonical: "레몬", keys: ["레몬", "lemon"] },
       { canonical: "라임", keys: ["라임", "lime"] },
       { canonical: "자몽", keys: ["자몽", "grapefruit"] },
@@ -1410,7 +1481,9 @@
       { canonical: "등심", keys: ["등심", "채끝", "ribeye", "sirloin"] },
       { canonical: "안심", keys: ["안심", "tenderloin"] },
       { canonical: "불고기", keys: ["불고기", "bulgogi"] },
+      { canonical: "햄버거 패티", keys: ["햄버거 패티", "햄버거패티", "버거 패티", "버거패티", "소고기 패티", "hamburger patty", "hamburger pa", "beef patty", "burger patty"] },
       { canonical: "다짐육", keys: ["다짐육", "간고기", "ground beef", "ground pork", "ground turkey"] },
+      { canonical: "와규 소고기", keys: ["와규", "wagyu", "wag tt rst", "wagyu chuck"] },
       { canonical: "닭가슴살", keys: ["닭가슴살", "chicken breast"] },
       { canonical: "닭다리", keys: ["닭다리", "닭봉", "닭윙", "닭날개", "chicken thigh", "drumstick", "chicken wing"] },
       { canonical: "닭안심", keys: ["닭안심"] },
@@ -1467,12 +1540,43 @@
 
   // 하이브리드 제품명 정규화:
   // - 기초·신선 식재료(우유·계란·두부·시금치·대파 등): 짧은 표준 식재료명으로 정규화 (맛·부위·종류 변형은 유지)
+  // - 일반 버터·플레인 그릭요거트: 영문/브랜드 표기를 한글 표준명으로 통일 (특수 치즈·맛 변형은 그대로 보존)
   // - 브랜드/맛이 정체성인 가공식품·반찬(신라면·비비고 왕교자·대림 선 꼬들무 등): 브랜드·제품명은 유지하고 용량/POS 찌꺼기만 제거
   function canonicalizeItemName(rawName, categoryCode) {
     var cleaned = cleanDisplayName(rawName);
     if (!cleaned) return "";
     var prior = resolveFoodPrior({ name: cleaned, categoryCode: categoryCode });
     var cat = prior ? prior.categoryCode : "other_grocery";
+    var lower = cleaned.toLowerCase();
+    var compact = lower.replace(/\s+/g, "");
+
+    // 일반 버터 (땅콩·아몬드·애플버터 및 치즈 제외) → '무염 버터' 또는 '버터'
+    if (cat === "cheese_butter") {
+      var isPlainButter = (matchesKeyword(lower, compact, "버터") || matchesKeyword(lower, compact, "butter")) &&
+        !matchesKeyword(lower, compact, "치즈") && !matchesKeyword(lower, compact, "cheese") &&
+        !matchesKeyword(lower, compact, "땅콩") && !matchesKeyword(lower, compact, "피넛") &&
+        !matchesKeyword(lower, compact, "아몬드") && !matchesKeyword(lower, compact, "peanut") &&
+        !matchesKeyword(lower, compact, "almond") && !matchesKeyword(lower, compact, "apple");
+      if (isPlainButter) {
+        if (matchesKeyword(lower, compact, "무염") || matchesKeyword(lower, compact, "unsalted")) {
+          return "무염 버터";
+        }
+        return "버터";
+      }
+      return cleaned;
+    }
+
+    // 플레인 그릭 요거트 (맛 변형 제외) → '그릭 요거트'
+    if (cat === "yogurt_kefir") {
+      var isGreek = matchesKeyword(lower, compact, "그릭") || matchesKeyword(lower, compact, "greek");
+      var hasFlavor = ["딸기", "블루베리", "바닐라", "복숭아", "망고", "초코", "꿀", "허니", "strawberry", "blueberry", "vanilla", "peach", "mango", "honey", "chocolate"]
+        .some(function (fl) { return matchesKeyword(lower, compact, fl); });
+      if (isGreek && !hasFlavor) {
+        return "그릭 요거트";
+      }
+      return cleaned;
+    }
+
     if (!isBasicStapleCategory(cat)) {
       return cleaned;
     }
@@ -1480,8 +1584,6 @@
     if (!Array.isArray(rules) || rules.length === 0) {
       return cleaned;
     }
-    var lower = cleaned.toLowerCase();
-    var compact = lower.replace(/\s+/g, "");
     for (var i = 0; i < rules.length; i++) {
       var rule = rules[i];
       if (rule.exactWord && matchesExactWord(lower, rule.exactWord)) {
@@ -1495,6 +1597,144 @@
       }
     }
     return cleaned;
+  }
+
+  // 비식품(생활용품·세면용품·화장품·세제·의약품·반려동물·껌) 결정론적 감지기
+  var NON_FOOD_FOOD_EXCEPTIONS = [
+    "xanthan gum", "guar gum", "잔탄검", "구아검", "gummy", "젤리",
+    "sponge cake", "스펀지 케이크", "스펀지케이크",
+    "rice paper", "라이스페이퍼", "월남쌈",
+    "lettuce wrap", "tortilla wrap", "chicken wrap", "랩 샌드위치",
+    "cocoa butter", "코코아버터"
+  ];
+
+  var NON_FOOD_RULES = [
+    {
+      reason: "세면·욕실용품",
+      keys: [
+        "rainbath", "rainbth", "neut rainbth", "neutrogena", "뉴트로지나", "뉴트레인",
+        "super nature", "수퍼 네이처", "슈퍼 네이처", "슈퍼네이처",
+        "shampoo", "conditioner", "body wash", "bodywash", "shower gel", "bath gel",
+        "hand wash", "hand soap", "bar soap", "toothpaste", "toothbrush", "mouthwash", "dental floss",
+        "deodorant", "body lotion", "sunscreen", "razor", "shaving cream", "tampon", "sanitary pad",
+        "diaper", "baby wipe", "wipes", "facial tissue", "kleenex",
+        "샴푸", "컨디셔너", "린스", "트리트먼트", "바디워시", "샤워젤", "비누", "핸드워시",
+        "치약", "칫솔", "가글", "구강청결제", "데오드란트", "바디로션", "선크림", "면도기", "기저귀", "물티슈", "생리대", "화장지", "휴지"
+      ]
+    },
+    {
+      reason: "화장품·스킨케어",
+      keys: [
+        "cleanser", "facial wash", "face wash", "moisturizer", "lip balm", "mascara", "foundation", "skincare", "cosmetic",
+        "클렌저", "폼클렌징", "세럼", "화장품", "립밤", "마스크팩", "스킨로션"
+      ]
+    },
+    {
+      reason: "세제·생활용품",
+      keys: [
+        "detergent", "laundry", "fabric softener", "dryer sheet", "dish soap", "dishwasher", "bleach", "lysol", "clorox", "windex",
+        "paper towel", "toilet paper", "bath tissue", "trash bag", "garbage bag", "ziploc", "aluminum foil", "plastic wrap", "parchment paper", "cling wrap",
+        "aa battery", "aaa battery", "batteries", "light bulb",
+        "세제", "세탁세제", "섬유유연제", "주방세제", "식기세척기", "락스", "표백제", "키친타월", "키친타올",
+        "두루마리", "쓰레기봉투", "지퍼백", "알루미늄호일", "쿠킹호일", "종이호일", "수세미", "건전지", "전구"
+      ]
+    },
+    {
+      reason: "의약품·건강용품",
+      keys: [
+        "tylenol", "advil", "ibuprofen", "acetaminophen", "aspirin", "nyquil", "dayquil", "benadryl", "zyrtec", "claritin", "band-aid", "bandage", "thermometer",
+        "타이레놀", "진통제", "감기약", "소화제", "해열제", "반창고", "파스"
+      ]
+    },
+    {
+      reason: "반려동물용품",
+      keys: [
+        "dog food", "cat food", "cat litter", "pet treat", "puppy", "kibble",
+        "강아지사료", "고양이사료", "고양이모래", "배변패드", "강아지간식", "고양이간식"
+      ]
+    },
+    {
+      reason: "비식재료(껌)",
+      keys: [
+        "extra spearmint", "spearmint gum", "peppermint gum", "chewing gum", "bubble gum", "orbit gum", "trident gum",
+        "스피어민트 껌", "자일리톨 껌", "풍선껌"
+      ],
+      exactWords: ["gum", "껌"]
+    }
+  ];
+
+  function detectNonFoodItem(name, rawName) {
+    var combined = (String(name || "") + " " + String(rawName || "")).trim().toLowerCase();
+    if (!combined) return { isNonFood: false, reason: null };
+    var compact = combined.replace(/\s+/g, "");
+
+    for (var ex = 0; ex < NON_FOOD_FOOD_EXCEPTIONS.length; ex++) {
+      if (matchesKeyword(combined, compact, NON_FOOD_FOOD_EXCEPTIONS[ex])) {
+        return { isNonFood: false, reason: null };
+      }
+    }
+
+    for (var i = 0; i < NON_FOOD_RULES.length; i++) {
+      var rule = NON_FOOD_RULES[i];
+      var keys = rule.keys || [];
+      for (var j = 0; j < keys.length; j++) {
+        if (matchesKeyword(combined, compact, keys[j])) {
+          return { isNonFood: true, reason: rule.reason };
+        }
+      }
+      var exacts = rule.exactWords || [];
+      for (var w = 0; w < exacts.length; w++) {
+        if (matchesExactWord(combined, exacts[w])) {
+          return { isNonFood: true, reason: rule.reason };
+        }
+      }
+    }
+    return { isNonFood: false, reason: null };
+  }
+
+  // OCR 수량(quantity) × 팩 내부 입수(sizeValue) 이중 곱셈 방지 및 PINT/절삭 단위 보정
+  function sanitizeQuantityAndSize(quantity, sizeValue, sizeUnit, rawName) {
+    var qNum = Number(quantity);
+    var safeQty = (isFinite(qNum) && qNum >= 1 && qNum <= 20) ? Math.round(qNum) : 1;
+    var sNum = (sizeValue === null || sizeValue === undefined || sizeValue === "") ? null : Number(sizeValue);
+    var safeSize = (sNum !== null && isFinite(sNum) && sNum > 0) ? Math.round(sNum * 1000) / 1000 : null;
+    var safeUnit = (typeof sizeUnit === "string" && sizeUnit.trim()) ? sizeUnit.trim().toLowerCase() : null;
+    var raw = String(rawName || "").trim();
+
+    if (safeSize === null) {
+      safeUnit = null;
+    }
+
+    // 1) "HEAVY CREAM PINT" 같이 1 pack으로 파싱된 PINT 표기 → 16 fl_oz (473ml)
+    if (raw && /\bpint\b/i.test(raw) && (safeUnit === "pack" || safeUnit === null) && (safeSize === 1 || safeSize === null)) {
+      safeSize = 16;
+      safeUnit = "fl_oz";
+    }
+
+    // 2) "BRIOCHE BUNS 4 PK", "CORN ON THE COB SWEET 4P", "POTATO SWEET MURASAKI 3"처럼
+    //    1팩 내부 개수를 quantity와 sizeValue에 동시에 넣은 이중 곱셈(4×4=16)을 1팩 × N개로 교정.
+    //    단, "3 @ $0.23" 같은 명시적 복수 구매 영수증 라인은 건드리지 않는다.
+    var hasMultiBuySyntax = /\b\d+\s*[@x×]\s*\$?\d/i.test(raw) || /\bqty\s*:?\s*\d+/i.test(raw);
+    if (
+      !hasMultiBuySyntax &&
+      safeQty > 1 &&
+      safeSize !== null &&
+      safeQty === Math.round(safeSize) &&
+      (safeUnit === "pack" || safeUnit === "ea")
+    ) {
+      var packPattern = new RegExp("(^|\\s)" + safeQty + "\\s*(pk|p|ct|pack|ea|개입|입|구|개)($|\\s)", "i");
+      var trailingCount = new RegExp("\\s" + safeQty + "$");
+      if (safeUnit === "pack" || (raw && (packPattern.test(raw) || trailingCount.test(raw)))) {
+        safeQty = 1;
+        safeUnit = "ea";
+      }
+    }
+
+    return {
+      quantity: safeQty,
+      sizeValue: safeSize,
+      sizeUnit: safeSize !== null ? safeUnit : null
+    };
   }
 
   // 결정론적 중복 비교 키: 용량·공백·괄호·특수문자 제거 + 소문자화
@@ -1946,6 +2186,8 @@
     computeNormalizationKey: computeNormalizationKey,
     computeStoreKey: computeStoreKey,
     hasVariantConflict: hasVariantConflict,
+    detectNonFoodItem: detectNonFoodItem,
+    sanitizeQuantityAndSize: sanitizeQuantityAndSize,
     buildAliasMapFromReceipts: buildAliasMapFromReceipts,
     findMatchingInventoryItem: findMatchingInventoryItem,
     normalizeAndDeduplicateInventory: normalizeAndDeduplicateInventory

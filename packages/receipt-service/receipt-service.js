@@ -70,12 +70,21 @@
 
   function normalizeDraftItem(rawItem, model) {
     var m = model || getModel();
+    var fp = getFoodPriors();
     var name = String((rawItem && rawItem.name) || "").trim();
+    var rawNameStr = (rawItem && typeof rawItem.rawName === "string" && rawItem.rawName.trim())
+      ? rawItem.rawName.trim()
+      : null;
     var priceNum = Number(rawItem && rawItem.price);
     var cycleNum = Number(rawItem && rawItem.cycleDays);
+
+    var sanitizedPkg = (fp && typeof fp.sanitizeQuantityAndSize === "function")
+      ? fp.sanitizeQuantityAndSize(rawItem && rawItem.quantity, rawItem && rawItem.sizeValue, rawItem && rawItem.sizeUnit, rawNameStr || name)
+      : { quantity: rawItem && rawItem.quantity, sizeValue: rawItem && rawItem.sizeValue, sizeUnit: rawItem && rawItem.sizeUnit };
+
     var pkg = (m && typeof m.normalizePackageSize === "function")
-      ? m.normalizePackageSize(rawItem && rawItem.quantity, rawItem && rawItem.sizeValue, rawItem && rawItem.sizeUnit)
-      : { quantity: Math.max(1, Number(rawItem && rawItem.quantity) || 1), sizeValue: null, sizeUnit: null };
+      ? m.normalizePackageSize(sanitizedPkg.quantity, sanitizedPkg.sizeValue, sanitizedPkg.sizeUnit)
+      : { quantity: Math.max(1, Number(sanitizedPkg.quantity) || 1), sizeValue: null, sizeUnit: null };
 
     var rawCategory = (rawItem && typeof rawItem.categoryCode === "string" && rawItem.categoryCode.trim())
       ? rawItem.categoryCode.trim().toLowerCase()
@@ -103,9 +112,6 @@
       ? rawStorage
       : (prior ? prior.defaultStorage : "fridge");
 
-    var rawNameStr = (rawItem && typeof rawItem.rawName === "string" && rawItem.rawName.trim())
-      ? rawItem.rawName.trim()
-      : null;
     var matchedIdStr = (rawItem && typeof rawItem.matchedItemId === "string" && rawItem.matchedItemId.trim())
       ? rawItem.matchedItemId.trim()
       : null;
@@ -118,6 +124,7 @@
       matchedItemName: (rawItem && typeof rawItem.matchedItemName === "string" && rawItem.matchedItemName.trim()) ? rawItem.matchedItemName.trim() : null,
       matchType: (rawItem && typeof rawItem.matchType === "string") ? rawItem.matchType : "none",
       userMatched: Boolean(rawItem && rawItem.userMatched),
+      userRestoredFood: Boolean(rawItem && rawItem.userRestoredFood),
       skipAutoMatch: Boolean(rawItem && rawItem.skipAutoMatch),
       suggestedMatchId: (rawItem && typeof rawItem.suggestedMatchId === "string" && rawItem.suggestedMatchId.trim()) ? rawItem.suggestedMatchId.trim() : null,
       suggestedMatchName: (rawItem && typeof rawItem.suggestedMatchName === "string" && rawItem.suggestedMatchName.trim()) ? rawItem.suggestedMatchName.trim() : null,
@@ -133,6 +140,24 @@
     };
   }
 
+  function normalizeExcludedNonFoodEntry(entry) {
+    if (!entry || typeof entry !== "object") return null;
+    var rawName = typeof entry.rawName === "string" ? entry.rawName.trim().slice(0, 160) : "";
+    var name = typeof entry.name === "string" ? entry.name.trim().slice(0, 120) : "";
+    var display = name || rawName;
+    if (!display) return null;
+    var priceNum = Number(entry.price);
+    var reason = (typeof entry.reason === "string" && entry.reason.trim())
+      ? entry.reason.trim().slice(0, 80)
+      : "비식품(생활·기타용품)";
+    return {
+      rawName: rawName || display,
+      name: display,
+      price: (isFinite(priceNum) && priceNum >= 0) ? Math.round(priceNum * 100) / 100 : 0,
+      reason: reason
+    };
+  }
+
   function createDraftFromOcr(rawDraft, todayIso, matchContext) {
     var model = getModel();
     var foodPriors = getFoodPriors();
@@ -141,12 +166,43 @@
     var resolvedStoreName = String(src.storeName || "마트").trim() || "마트";
     var rawItems = Array.isArray(src.items) ? src.items : [];
     var cleaned = [];
+    var excludedNonFood = [];
+    var seenExcluded = {};
+
+    var rawExcluded = Array.isArray(src.excludedNonFood) ? src.excludedNonFood : [];
+    for (var exi = 0; exi < rawExcluded.length; exi++) {
+      var normEx = normalizeExcludedNonFoodEntry(rawExcluded[exi]);
+      if (!normEx) continue;
+      var exKey = (normEx.rawName || normEx.name).toLowerCase();
+      if (!seenExcluded[exKey]) {
+        seenExcluded[exKey] = true;
+        excludedNonFood.push(normEx);
+      }
+    }
 
     for (var i = 0; i < rawItems.length; i++) {
       var it = rawItems[i];
-      if (it && typeof it.name === "string" && it.name.trim() && !isNonGroceryNoise(it.name)) {
-        cleaned.push(normalizeDraftItem(it, model));
+      if (!it || typeof it.name !== "string" || !it.name.trim() || isNonGroceryNoise(it.name)) continue;
+      if (!it.userRestoredFood && !src.editingReceiptId && foodPriors && typeof foodPriors.detectNonFoodItem === "function") {
+        var nf = foodPriors.detectNonFoodItem(it.name, it.rawName);
+        if (nf && nf.isNonFood) {
+          var nfEntry = normalizeExcludedNonFoodEntry({
+            rawName: it.rawName || it.name,
+            name: it.name,
+            price: it.price,
+            reason: nf.reason || "비식품(생활·기타용품)"
+          });
+          if (nfEntry) {
+            var nfKey = (nfEntry.rawName || nfEntry.name).toLowerCase();
+            if (!seenExcluded[nfKey]) {
+              seenExcluded[nfKey] = true;
+              excludedNonFood.push(nfEntry);
+            }
+          }
+          continue;
+        }
       }
+      cleaned.push(normalizeDraftItem(it, model));
     }
 
     // 신규 영수증 스테이징 시 기존 인벤토리/영수증 별칭 이력과 자동 매칭 및 애매 후보 제안 수행
@@ -219,6 +275,8 @@
       purchaseDate: pDate,
       note: String(src.note || ""),
       needsApiKeyRetry: Boolean(src.needsApiKeyRetry),
+      excludedNonFood: excludedNonFood,
+      nonFoodWarningDismissed: Boolean(src.nonFoodWarningDismissed),
       items: cleaned
     };
   }
@@ -316,7 +374,8 @@
           rawReceipts = [{
             storeName: parsed.storeName || "마트",
             purchaseDate: parsed.purchaseDate || todayIso,
-            items: parsed.items
+            items: parsed.items,
+            excludedNonFood: Array.isArray(parsed.excludedNonFood) ? parsed.excludedNonFood : []
           }];
         }
       }
@@ -327,6 +386,10 @@
       };
       var validDrafts = [];
       var totalItemCount = 0;
+      var totalExcludedNonFoodCount = 0;
+      var droppedExcludedNonFood = Array.isArray(parsed && parsed.excludedNonFood)
+        ? parsed.excludedNonFood.slice()
+        : [];
 
       for (var r = 0; r < rawReceipts.length; r++) {
         var rc = rawReceipts[r];
@@ -339,26 +402,42 @@
         var built = createDraftFromOcr({
           storeName: rc.storeName || "마트",
           purchaseDate: rc.purchaseDate || todayIso,
-          items: rc.items
+          items: rc.items,
+          excludedNonFood: Array.isArray(rc.excludedNonFood) ? rc.excludedNonFood : []
         }, todayIso, matchCtx);
+        // 모든 항목이 비식품 필터에 걸려 비어 있는 영수증이면 제외 목록만 취합한다.
+        var hasRealFoodRow = built.items.some(function (x) { return x && x.name && x.name.trim(); });
+        if (!hasRealFoodRow) {
+          if (Array.isArray(built.excludedNonFood)) {
+            for (var bx = 0; bx < built.excludedNonFood.length; bx++) {
+              droppedExcludedNonFood.push(built.excludedNonFood[bx]);
+            }
+          }
+          continue;
+        }
         validDrafts.push(built);
         totalItemCount += built.items.length;
+        totalExcludedNonFoodCount += Array.isArray(built.excludedNonFood) ? built.excludedNonFood.length : 0;
       }
 
       if (validDrafts.length === 0) {
         var reasonMsg = (parsed && parsed.reason)
           ? parsed.reason
-          : "식료품 영수증이 아니거나 식재료 항목을 찾을 수 없습니다.";
+          : (droppedExcludedNonFood.length > 0
+              ? "먹는 식재료가 아닌 비식품만 인식되어 제외했어요."
+              : "식료품 영수증이 아니거나 식재료 항목을 찾을 수 없습니다.");
         var invalidDraft = createDraftFromOcr({
           storeName: (parsed && parsed.storeName) || "마트",
           purchaseDate: (parsed && parsed.purchaseDate) || todayIso,
           note: "⚠️ AI 판별 메모: " + reasonMsg + " — 직접 품목을 입력하거나 [✕ 닫기]를 눌러 취소하세요.",
+          excludedNonFood: droppedExcludedNonFood,
           items: []
         }, todayIso);
         return {
           ok: false,
           status: "invalid_receipt",
           receiptCount: 0,
+          excludedNonFoodCount: invalidDraft.excludedNonFood.length,
           reason: reasonMsg,
           needsApiKeyRetry: false,
           draft: invalidDraft,
@@ -371,6 +450,7 @@
         status: "parsed",
         receiptCount: validDrafts.length,
         itemCount: totalItemCount,
+        excludedNonFoodCount: totalExcludedNonFoodCount,
         draft: validDrafts[0],
         drafts: validDrafts
       };
@@ -616,6 +696,7 @@
     var addedItemIds = [];
     var prevItemMap = {};
     var committedReceiptItems = [];
+    var appliedThisReceiptById = {};
     var lines = Array.isArray(spec.items) ? spec.items : [];
 
     for (var i = 0; i < lines.length; i++) {
@@ -649,72 +730,115 @@
       if (found) {
         resolvedItemId = found.id;
         resolvedDisplayName = found.name;
-        if (!prevItemMap[found.id]) {
-          prevItemMap[found.id] = deepClone(found);
-        }
 
-        // 실제 경과 간격 계산 (절대일 우선, 없으면 boughtDay 차)
-        var interval;
-        if (model && typeof model.daysBetweenIso === "function" && found.lastPurchaseDate && ISO_DATE_RE.test(found.lastPurchaseDate)) {
-          interval = Math.abs(model.daysBetweenIso(found.lastPurchaseDate, purchaseDate));
-        } else {
-          interval = Math.abs(computedBoughtDay - (Number(found.boughtDay) || 0));
-        }
+        var isSameReceiptDup = Boolean(appliedThisReceiptById[found.id]);
+        var isSameDayRepeat = !isSameReceiptDup && Boolean(found.lastPurchaseDate && found.lastPurchaseDate === purchaseDate);
 
-        var prevScale = (model && typeof model.computePackageScale === "function")
-          ? model.computePackageScale(found).scale
-          : 1.0;
-
-        // 사용자가 수동 수정한 소비주기만 직접 덮어쓰기.
-        // 그 외(OCR 기본 추정치)는 재구매 관측 간격으로 Empirical Bayes 학습 수행!
-        if (n.cycleDaysManual && n.cycleDays >= 1) {
-          found.cycleDays = n.cycleDays;
-          found.cycleDaysManual = true;
-        } else if (model && typeof model.updateCycleDaysForPurchase === "function") {
-          found.cycleDays = model.updateCycleDaysForPurchase(found.cycleDays, interval, prevScale);
-          found.cycleDaysManual = false;
-        } else if (model && typeof model.updateCycleDays === "function") {
-          found.cycleDays = Math.round(model.updateCycleDays(found.cycleDays, interval));
-        }
-
-        found.quantity = pkg.quantity;
-        found.sizeValue = pkg.sizeValue;
-        found.sizeUnit = pkg.sizeUnit;
-        if (n.categoryCode && (!found.categoryCode || found.categoryCode === "other_grocery")) {
-          found.categoryCode = n.categoryCode;
-        }
-        if (n.stapleTier && !found.stapleTier) {
-          found.stapleTier = n.stapleTier;
-        }
-        if (!found.baselineSizeAmount || !found.baselineSizeGroup) {
-          var foundPrior = (model && typeof model.resolveFoodPrior === "function")
-            ? model.resolveFoodPrior({ name: found.name, categoryCode: found.categoryCode || n.categoryCode })
-            : null;
-          if (
-            foundPrior && foundPrior.baselineSizeAmount && foundPrior.baselineSizeGroup &&
-            (!pkg.group || pkg.group === foundPrior.baselineSizeGroup)
-          ) {
-            found.baselineSizeAmount = foundPrior.baselineSizeAmount;
-            found.baselineSizeGroup = foundPrior.baselineSizeGroup;
-          } else if (pkg.group && pkg.unitAmount !== null) {
-            found.baselineSizeAmount = pkg.unitAmount;
-            found.baselineSizeGroup = pkg.group;
+        if (isSameReceiptDup) {
+          // 같은 영수증에 동일 품목이 2줄 이상 찍힌 경우(예: 4LB 사과 2봉, 계란 2판) 덮어쓰지 않고 수량·금액 합산
+          var sameSizeShape = (found.sizeUnit || null) === (pkg.sizeUnit || null) &&
+            (found.sizeValue === pkg.sizeValue || (found.sizeValue === null && pkg.sizeValue === null));
+          if (sameSizeShape) {
+            found.quantity = (Number(found.quantity) || 1) + (Number(pkg.quantity) || 1);
+          } else {
+            var curPkg = (model && typeof model.normalizePackageSize === "function")
+              ? model.normalizePackageSize(found.quantity, found.sizeValue, found.sizeUnit)
+              : null;
+            if (curPkg && pkg.group && curPkg.group === pkg.group && curPkg.totalAmount !== null && pkg.totalAmount !== null) {
+              var combinedAmt = curPkg.totalAmount + pkg.totalAmount;
+              found.quantity = 1;
+              if (pkg.group === "weight_g") {
+                found.sizeValue = Math.round(combinedAmt * 100) / 100;
+                found.sizeUnit = "g";
+              } else if (pkg.group === "volume_ml") {
+                found.sizeValue = Math.round(combinedAmt * 100) / 100;
+                found.sizeUnit = "ml";
+              } else {
+                found.sizeValue = Math.round(combinedAmt * 100) / 100;
+                found.sizeUnit = "ea";
+              }
+            } else {
+              found.quantity = (Number(found.quantity) || 1) + (Number(pkg.quantity) || 1);
+            }
           }
+          found.price = Math.round(((Number(found.price) || 0) + (Number(n.price) || 0)) * 100) / 100;
+        } else {
+          if (!prevItemMap[found.id]) {
+            prevItemMap[found.id] = deepClone(found);
+          }
+
+          // 실제 경과 간격 계산 (절대일 우선, 없으면 boughtDay 차)
+          var interval;
+          if (model && typeof model.daysBetweenIso === "function" && found.lastPurchaseDate && ISO_DATE_RE.test(found.lastPurchaseDate)) {
+            interval = Math.abs(model.daysBetweenIso(found.lastPurchaseDate, purchaseDate));
+          } else {
+            interval = Math.abs(computedBoughtDay - (Number(found.boughtDay) || 0));
+          }
+
+          var prevScale = (model && typeof model.computePackageScale === "function")
+            ? model.computePackageScale(found).scale
+            : 1.0;
+
+          // 사용자가 수동 수정한 소비주기만 직접 덮어쓰기.
+          // 같은 날 다른 마트 재구매(interval === 0)는 소비 간격이 아니므로 EB 갱신을 건너뛴다.
+          if (n.cycleDaysManual && n.cycleDays >= 1) {
+            found.cycleDays = n.cycleDays;
+            found.cycleDaysManual = true;
+          } else if (!isSameDayRepeat && model && typeof model.updateCycleDaysForPurchase === "function") {
+            found.cycleDays = model.updateCycleDaysForPurchase(found.cycleDays, interval, prevScale);
+            found.cycleDaysManual = false;
+          } else if (!isSameDayRepeat && model && typeof model.updateCycleDays === "function") {
+            found.cycleDays = Math.round(model.updateCycleDays(found.cycleDays, interval));
+          }
+
+          if (isSameDayRepeat && (found.sizeUnit || null) === (pkg.sizeUnit || null) && found.sizeValue === pkg.sizeValue) {
+            found.quantity = (Number(found.quantity) || 1) + (Number(pkg.quantity) || 1);
+            found.price = Math.round(((Number(found.price) || 0) + (Number(n.price) || 0)) * 100) / 100;
+          } else {
+            found.quantity = pkg.quantity;
+            found.sizeValue = pkg.sizeValue;
+            found.sizeUnit = pkg.sizeUnit;
+            found.price = n.price;
+          }
+          if (n.categoryCode && (!found.categoryCode || found.categoryCode === "other_grocery")) {
+            found.categoryCode = n.categoryCode;
+          }
+          if (n.stapleTier && !found.stapleTier) {
+            found.stapleTier = n.stapleTier;
+          }
+          if (!found.baselineSizeAmount || !found.baselineSizeGroup || (found.baselineSizeGroup === "count" && found.baselineSizeAmount <= 1)) {
+            var foundPrior = (model && typeof model.resolveFoodPrior === "function")
+              ? model.resolveFoodPrior({ name: found.name, categoryCode: found.categoryCode || n.categoryCode })
+              : null;
+            if (
+              foundPrior && foundPrior.baselineSizeAmount && foundPrior.baselineSizeGroup &&
+              (!pkg.group || pkg.group === foundPrior.baselineSizeGroup)
+            ) {
+              found.baselineSizeAmount = foundPrior.baselineSizeAmount;
+              found.baselineSizeGroup = foundPrior.baselineSizeGroup;
+            } else if (pkg.group && pkg.unitAmount !== null) {
+              // 바나나 낱개(1ea × 7)처럼 1개 단가 라인이 baseline=1ea로 고정되는 왜곡 방지
+              var isLooseSingleCount = pkg.group === "count" && pkg.unitAmount <= 1 && pkg.quantity > 1;
+              found.baselineSizeAmount = isLooseSingleCount ? Math.max(4, pkg.quantity) : pkg.unitAmount;
+              found.baselineSizeGroup = pkg.group;
+            }
+          }
+          found.boughtDay = computedBoughtDay;
+          found.lastStore = storeName;
+          found.lastPurchaseDate = purchaseDate;
+          found.manualNeedToBuy = false;
+          found.isManuallyAdded = false;
+          found.checkedForOrder = true;
+          found.dismissed = false;
+          appliedThisReceiptById[found.id] = true;
         }
-        found.boughtDay = computedBoughtDay;
-        found.price = n.price;
-        found.lastStore = storeName;
-        found.lastPurchaseDate = purchaseDate;
-        found.manualNeedToBuy = false;
-        found.isManuallyAdded = false;
-        found.checkedForOrder = true;
-        found.dismissed = false;
       } else {
         // 기존 workingItems와 절대 충돌하지 않는 고유 client_item_key 생성 (Supabase 23505 방지)
         var newId = generateUniqueItemId(n.id, usedIds, nowMs, i);
         resolvedItemId = newId;
         resolvedDisplayName = n.name;
         addedItemIds.push(newId);
+        appliedThisReceiptById[newId] = true;
         var thumbKey = (storeLib && typeof storeLib.inferThumbKey === "function")
           ? storeLib.inferThumbKey(n.name)
           : "default_item";
@@ -727,9 +851,12 @@
           itemPrior && itemPrior.baselineSizeAmount && itemPrior.baselineSizeGroup &&
           (!pkg.group || pkg.group === itemPrior.baselineSizeGroup)
         );
+        var isNewLooseSingleCount = pkg.group === "count" && pkg.unitAmount !== null && pkg.unitAmount <= 1 && pkg.quantity > 1;
         var resolvedBaseAmt = useCategoryBaseline
           ? itemPrior.baselineSizeAmount
-          : ((pkg.group && pkg.unitAmount !== null) ? pkg.unitAmount : null);
+          : ((pkg.group && pkg.unitAmount !== null)
+              ? (isNewLooseSingleCount ? Math.max(4, pkg.quantity) : pkg.unitAmount)
+              : null);
         var resolvedBaseGrp = useCategoryBaseline
           ? itemPrior.baselineSizeGroup
           : ((pkg.group && pkg.unitAmount !== null) ? pkg.group : null);

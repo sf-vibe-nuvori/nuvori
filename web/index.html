@@ -500,6 +500,77 @@
       border-color: var(--border-strong);
       background: var(--card);
     }
+    .review-nonfood-box {
+      background: var(--pill-short-bg);
+      border: 1.5px solid var(--pill-short-border);
+      border-radius: var(--radius-sm);
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .review-nonfood-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: var(--font-body);
+      font-weight: 800;
+      color: var(--pill-short-fg);
+    }
+    .review-nonfood-sub {
+      font-size: var(--font-small);
+      color: var(--foreground-soft);
+      line-height: 1.45;
+    }
+    .review-nonfood-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .review-nonfood-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-xs);
+      padding: 8px 10px;
+      font-size: var(--font-small);
+      color: var(--foreground);
+    }
+    .review-nonfood-meta {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      min-width: 0;
+    }
+    .review-nonfood-tag {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: var(--radius-pill);
+      background: var(--secondary);
+      color: var(--muted-foreground);
+      font-size: 11px;
+      font-weight: 700;
+    }
+    .review-nonfood-collapsed {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      background: var(--secondary);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 8px 12px;
+      font-size: var(--font-small);
+      color: var(--muted-foreground);
+    }
 
     .item-list { display: flex; flex-direction: column; gap: 10px; }
     .item-card {
@@ -3319,6 +3390,112 @@
 
         box.appendChild(metaRow);
 
+        // 비식품 자동 제외 확인 경고 (저장 전 사용자 확인 · 필요 시 1탭 복구)
+        var excludedList = Array.isArray(pending.excludedNonFood) ? pending.excludedNonFood : [];
+        if (excludedList.length > 0) {
+          if (pending.nonFoodWarningDismissed) {
+            var collapsedBar = el("div", "review-nonfood-collapsed");
+            collapsedBar.appendChild(
+              el("span", "", "🚫 먹는 식재료가 아닌 " + excludedList.length + "개 품목 제외 확인됨 (저장 시 포함되지 않아요)")
+            );
+            var reopenNfBtn = el("button", "btn-sm", "제외 목록 다시 보기");
+            reopenNfBtn.type = "button";
+            reopenNfBtn.addEventListener("click", function() {
+              pending.nonFoodWarningDismissed = false;
+              renderReceiptReviewEditor();
+            });
+            collapsedBar.appendChild(reopenNfBtn);
+            box.appendChild(collapsedBar);
+          } else {
+            var nfBox = el("div", "review-nonfood-box");
+            nfBox.setAttribute("role", "alert");
+
+            var nfHead = el("div", "review-nonfood-head");
+            nfHead.appendChild(
+              el("span", "", "⚠️ 먹는 게 아닌 품목 " + excludedList.length + "개를 자동으로 뺐어요")
+            );
+            var okDropBtn = el("button", "btn-primary btn-sm", "👌 네, 빼고 저장할게요");
+            okDropBtn.type = "button";
+            okDropBtn.addEventListener("click", function() {
+              pending.nonFoodWarningDismissed = true;
+              renderReceiptReviewEditor();
+            });
+            nfHead.appendChild(okDropBtn);
+            nfBox.appendChild(nfHead);
+
+            nfBox.appendChild(
+              el(
+                "div",
+                "review-nonfood-sub",
+                "이건 먹는 식재료가 아닌 것 같아서 인벤토리에 넣지 않을게요. 괜찮으신가요? 혹시 식품이 맞다면 '다시 넣기'를 눌러주세요."
+              )
+            );
+
+            var nfList = el("div", "review-nonfood-list");
+            for (var nfi = 0; nfi < excludedList.length; nfi++) {
+              (function(exIdx) {
+                var exItem = excludedList[exIdx];
+                var nfRow = el("div", "review-nonfood-row");
+                var nfMeta = el("div", "review-nonfood-meta");
+                var labelText = exItem.name || exItem.rawName || "비식품";
+                if (exItem.rawName && exItem.rawName !== labelText) {
+                  labelText += " (" + exItem.rawName + ")";
+                }
+                nfMeta.appendChild(el("strong", "", labelText));
+                nfMeta.appendChild(el("span", "review-nonfood-tag", exItem.reason || "비식품"));
+                if (typeof exItem.price === "number" && exItem.price > 0) {
+                  nfMeta.appendChild(el("span", "review-raw-label", "$" + exItem.price.toFixed(2)));
+                }
+                nfRow.appendChild(nfMeta);
+
+                var restoreBtn = el("button", "btn-sm", "+ 식품이에요 (다시 넣기)");
+                restoreBtn.type = "button";
+                restoreBtn.addEventListener("click", function() {
+                  var restored = pending.excludedNonFood.splice(exIdx, 1)[0];
+                  if (!restored) return;
+                  var restoredPrior = (window.NuvoriModel && typeof window.NuvoriModel.resolveFoodPrior === "function")
+                    ? window.NuvoriModel.resolveFoodPrior({ name: restored.name })
+                    : null;
+                  var newRow = {
+                    id: "",
+                    name: restored.name || restored.rawName || "",
+                    rawName: restored.rawName || restored.name || null,
+                    matchedItemId: null,
+                    matchedItemName: null,
+                    matchType: "none",
+                    userMatched: false,
+                    userRestoredFood: true,
+                    skipAutoMatch: false,
+                    suggestedMatchId: null,
+                    suggestedMatchName: null,
+                    price: (typeof restored.price === "number" && restored.price > 0) ? restored.price : 4.50,
+                    quantity: 1,
+                    sizeValue: null,
+                    sizeUnit: null,
+                    categoryCode: restoredPrior ? restoredPrior.categoryCode : "other_grocery",
+                    stapleTier: restoredPrior ? restoredPrior.stapleTier : "regular",
+                    storageLocation: restoredPrior ? restoredPrior.defaultStorage : "pantry",
+                    cycleDays: restoredPrior ? restoredPrior.baseCycleDays : 10,
+                    cycleDaysManual: false
+                  };
+                  // 빈 플레이스홀더 1행만 있던 경우 교체
+                  if (pending.items.length === 1 && !pending.items[0].name) {
+                    pending.items = [newRow];
+                  } else {
+                    pending.items.push(newRow);
+                  }
+                  renderReceiptReviewEditor();
+                  showToast("✓ '" + newRow.name + "' 품목을 식재료 목록에 다시 넣었어요.");
+                });
+                nfRow.appendChild(restoreBtn);
+                nfList.appendChild(nfRow);
+              })(nfi);
+            }
+            nfBox.appendChild(nfList);
+            box.appendChild(nfBox);
+          }
+        }
+
         // Column header labels
         var colHeader = el("div", "review-field-label", "품목명  |  수량  |  용량 · 단위  |  가격($)  |  1유닛 주기(일)  |  삭제");
         box.appendChild(colHeader);
@@ -5266,10 +5443,13 @@
           ? result.drafts
           : ((result && result.draft) ? [result.draft] : []);
         if (result && result.ok) {
+          var nfSuffix = (result.excludedNonFoodCount > 0)
+            ? (" · ⚠️ 비식품 " + result.excludedNonFoodCount + "개 자동 제외(확인 필요)")
+            : "";
           if (parsedDrafts.length > 1) {
-            showToast("🔍 영수증 " + parsedDrafts.length + "장 (총 " + result.itemCount + "개 품목) 따로 인식 완료! 각 탭을 확인한 뒤 한 번에 등록할 수 있어요.");
+            showToast("🔍 영수증 " + parsedDrafts.length + "장 (총 " + result.itemCount + "개 품목) 따로 인식 완료!" + nfSuffix);
           } else {
-            showToast("🔍 영수증 " + result.itemCount + "개 품목 인식 완료! 내용을 확인·수정한 뒤 등록을 눌러주세요.");
+            showToast("🔍 영수증 " + result.itemCount + "개 품목 인식 완료!" + nfSuffix + " 내용을 확인한 뒤 등록해 주세요.");
           }
         } else if (result && result.status === "invalid_receipt") {
           showToast("⚠️ 자동 인식 제외: " + result.reason + " (필요 시 아래에서 직접 수정·추가 가능)");

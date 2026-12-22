@@ -125,9 +125,30 @@
     };
   }
 
-  function inferDefaultBaselineSize(name) {
+  function inferDefaultBaselineSize(name, preferredGroup) {
     var s = String(name || "").toLowerCase();
     if (!s) return null;
+    if (preferredGroup === "count") {
+      if (s.indexOf("계란") !== -1 || s.indexOf("달걀") !== -1 || s.indexOf("egg") !== -1) {
+        return { group: "count", amount: 12 };
+      }
+      if (s.indexOf("바나나") !== -1 || s.indexOf("banana") !== -1) {
+        return { group: "count", amount: 6 };
+      }
+      if (
+        s.indexOf("사과") !== -1 || s.indexOf("감자") !== -1 || s.indexOf("고구마") !== -1 ||
+        s.indexOf("양파") !== -1 || s.indexOf("옥수수") !== -1 || s.indexOf("번") !== -1 ||
+        s.indexOf("빵") !== -1 || s.indexOf("아보카도") !== -1 || s.indexOf("오렌지") !== -1 ||
+        s.indexOf("귤") !== -1 || s.indexOf("만다린") !== -1 ||
+        s.indexOf("apple") !== -1 || s.indexOf("potato") !== -1 || s.indexOf("onion") !== -1 ||
+        s.indexOf("corn") !== -1 || s.indexOf("bun") !== -1 || s.indexOf("avocado") !== -1
+      ) {
+        return { group: "count", amount: 4 };
+      }
+      if (s.indexOf("라면") !== -1 || s.indexOf("ramen") !== -1) {
+        return { group: "count", amount: 5 };
+      }
+    }
     if (s.indexOf("우유") !== -1 || s.indexOf("milk") !== -1 || s.indexOf("두유") !== -1 || s.indexOf("오트밀크") !== -1) {
       return { group: "volume_ml", amount: 1000 };
     }
@@ -191,7 +212,13 @@
     var itemBaseGrp = item && item.baselineSizeGroup;
 
     if (isFinite(itemBaseAmt) && itemBaseAmt > 0 && itemBaseGrp && pkg.group === itemBaseGrp) {
-      baselineAmount = itemBaseAmt;
+      // 바나나 1개 등 낱개 기준(1 ea)으로 잘못 저장된 기존 count baseline을 카테고리/품목 상식 기준량으로 보정
+      if (itemBaseGrp === "count" && itemBaseAmt <= 1 && pkg.totalAmount !== null && pkg.totalAmount > 1) {
+        var safeCountBase = inferDefaultBaselineSize(item && item.name, "count");
+        baselineAmount = (safeCountBase && safeCountBase.amount > 1) ? safeCountBase.amount : itemBaseAmt;
+      } else {
+        baselineAmount = itemBaseAmt;
+      }
       baselineGroup = itemBaseGrp;
     } else if (pkg.group) {
       var fp = getFoodPriors();
@@ -202,7 +229,7 @@
         baselineAmount = catByCode.defaultPackAmount;
         baselineGroup = catByCode.defaultPackGroup;
       } else {
-        var inferred = inferDefaultBaselineSize(item && item.name);
+        var inferred = inferDefaultBaselineSize(item && item.name, pkg.group);
         if (inferred && inferred.group === pkg.group) {
           baselineAmount = inferred.amount;
           baselineGroup = inferred.group;

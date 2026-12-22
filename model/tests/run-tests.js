@@ -726,6 +726,96 @@ describe("하이브리드 정규화 & 엔티티 매칭 (cleanDisplayName, normKe
 });
 
 // ============================================================
+// 11. 실전 영수증 회귀 테스트 (비식품 감지, 복합어 우선순위, 이중곱셈 방지, 보관위치·부분문자열 교정)
+// ============================================================
+describe("실전 영수증 정확도 회귀 (비식품, 복합식품 우선순위, 수량×용량, 보관위치, 정규화)", function () {
+  var fp = NuvoriFoodPriors;
+
+  // 1) 비식품 감지 + 식재료 오탐 방어
+  assert(fp.detectNonFoodItem("수퍼 네이처", "1924746 SUPER NATURE").isNonFood === true, "Costco 샴푸(SUPER NATURE) 비식품 감지");
+  assert(fp.detectNonFoodItem("뉴트레인", "1654375 NEUT RAINBTH").isNonFood === true, "Costco 뉴트로지나 바디워시(NEUT RAINBTH) 비식품 감지");
+  assert(fp.detectNonFoodItem("스피어민트 껌", "EXTRA SPEARMINT").isNonFood === true, "스피어민트 껌 비식품 감지");
+  assert(fp.detectNonFoodItem("키친타월", "BOUNTY PAPER TOWEL").isNonFood === true, "키친타월 비식품 감지");
+  assert(fp.detectNonFoodItem("스펀지 케이크", "SPONGE CAKE").isNonFood === false, "스펀지 케이크는 식품 (오탐 금지)");
+  assert(fp.detectNonFoodItem("라이스페이퍼", "RICE PAPER").isNonFood === false, "라이스페이퍼는 식품 (오탐 금지)");
+  assert(fp.detectNonFoodItem("잔탄검", "XANTHAN GUM").isNonFood === false, "잔탄검은 식품 (오탐 금지)");
+  assert(fp.detectNonFoodItem("부라타 치즈", "318901 MOZZ BURRATA").isNonFood === false, "부라타 치즈는 식품");
+
+  // 2) 복합 식품명 카테고리 우선순위 (빵/소시지/타코가 원재료 과일·생고기에 먹히지 않음)
+  var cherryBreadNoCat = fp.resolveFoodPrior({ name: "체리 무화과 빵" });
+  assert(cherryBreadNoCat.categoryCode === "bread_bakery", "체리 무화과 빵(카테고리 없음) → bread_bakery (got " + cherryBreadNoCat.categoryCode + ")");
+  var cherryBreadStaleCat = fp.resolveFoodPrior({ name: "체리 무화과 빵", categoryCode: "soft_berries" });
+  assert(cherryBreadStaleCat.categoryCode === "bread_bakery", "체리 무화과 빵(구 soft_berries 충돌) → bread_bakery 교정");
+  assert(fp.canonicalizeItemName("체리 무화과 빵") === "체리 무화과 빵", "체리 무화과 빵이 '체리'로 파괴되지 않음");
+
+  var pineSaus = fp.resolveFoodPrior({ name: "파인애플 소시지", categoryCode: "liquid_condiments_sauces" });
+  assert(pineSaus.categoryCode === "deli_ham_sausage" && pineSaus.defaultStorage === "fridge",
+    "파인애플 소시지 → deli_ham_sausage / fridge (got " + pineSaus.categoryCode + ")");
+
+  var streetTaco = fp.resolveFoodPrior({ name: "스트리트 타코 키트", categoryCode: "fresh_poultry_meat" });
+  assert(streetTaco.categoryCode === "fresh_banchan_namul", "스트리트 타코 키트 → fresh_banchan_namul (생고기 아님)");
+
+  var truFru = fp.resolveFoodPrior({ name: "트루프루 초코 베리" });
+  assert(truFru.categoryCode === "ice_cream_dessert" && truFru.defaultStorage === "freezer" && truFru.stapleTier === "specialty",
+    "트루프루 → ice_cream_dessert / freezer / specialty");
+
+  // 3) 과일 보관위치 교정 (포도/무화과/만다린은 fridge) & 포도 정규화
+  assert(fp.resolveFoodPrior({ name: "포도", categoryCode: "stone_tropical_fruit" }).defaultStorage === "fridge", "포도 → fridge 교정");
+  assert(fp.resolveFoodPrior({ name: "캔디 스냅 포도", categoryCode: "stone_tropical_fruit" }).defaultStorage === "fridge", "캔디 스냅 포도 → fridge 교정");
+  assert(fp.resolveFoodPrior({ name: "머스캣", categoryCode: "stone_tropical_fruit" }).defaultStorage === "fridge", "머스캣 → fridge 교정");
+  assert(fp.resolveFoodPrior({ name: "무화과", categoryCode: "stone_tropical_fruit" }).defaultStorage === "fridge", "무화과 → fridge 교정");
+  assert(fp.resolveFoodPrior({ name: "만다린", categoryCode: "stone_tropical_fruit" }).defaultStorage === "fridge", "만다린 → fridge 교정");
+  assert(fp.canonicalizeItemName("캔디 스냅 포도") === "포도", "캔디 스냅 포도 → 포도");
+  assert(fp.canonicalizeItemName("머스캣") === "샤인머스캣", "머스캣 → 샤인머스캣");
+
+  // 4) 버터·그릭요거트·햄버거 패티 vs 와규 소고기 정규화 & Hard Veto
+  assert(fp.canonicalizeItemName("Euro Style Cultured Butter", "cheese_butter") === "버터", "Euro Style Cultured Butter → 버터");
+  assert(fp.canonicalizeItemName("마스카포네 치즈", "cheese_butter") === "마스카포네 치즈", "특수 치즈는 유지");
+  assert(fp.canonicalizeItemName("커클랜드 그릭 요거트", "yogurt_kefir") === "그릭 요거트", "플레인 그릭 요거트 표준화");
+  assert(fp.canonicalizeItemName("소고기 햄버거 패티", "fresh_poultry_meat") === "햄버거 패티", "햄버거 패티 보존 (소고기로 뭉개지지 않음)");
+  assert(fp.canonicalizeItemName("와규 척 로스트", "fresh_poultry_meat") === "와규 소고기", "와규 척 로스트 → 와규 소고기");
+  assert(fp.hasVariantConflict("햄버거 패티", "와규 소고기") === true, "햄버거 패티 ≠ 와규 소고기 Hard Veto");
+
+  // 5) 오타/부분문자열/기본보관 수정 검증
+  assert(fp.resolveFoodPrior({ name: "딸기잼" }).stapleTier === "specialty", "jam_spreads_honey 오타 수정 → specialty");
+  assert(fp.resolveFoodPrior({ name: "유기농 흑설탕", categoryCode: "dry_spices_seasonings" }).stapleTier === "regular",
+    "흑설탕은 core_staple로 오승격 안 됨 (regular)");
+  assert(fp.resolveFoodPrior({ name: "백설탕", categoryCode: "dry_spices_seasonings" }).stapleTier === "core_staple",
+    "일반 백설탕은 core_staple 유지");
+  assert(fp.resolveFoodPrior({ name: "미분류 스낵 X", categoryCode: "other_grocery" }).defaultStorage === "pantry",
+    "other_grocery 기본 보관은 pantry");
+  assert(fp.resolveStapleTier("스피어민트 캔디", "snacks_crackers").stapleTier === "regular",
+    "스피어민트가 허브 '민트' 부분문자열로 오매칭 안 됨");
+  assert(fp.resolveStapleTier("신선 민트", "fresh_herbs").stapleTier === "specialty",
+    "신선 민트는 specialty 유지");
+
+  // 6) 수량 × 용량 이중 곱셈 방지 + PINT 보정 + 바나나 count baseline 방어
+  var sBun = fp.sanitizeQuantityAndSize(4, 4, "pack", "BRIOCHE BUNS 4 PK");
+  assert(sBun.quantity === 1 && sBun.sizeValue === 4 && sBun.sizeUnit === "ea",
+    "BRIOCHE BUNS 4 PK (4×4pack) → 1 × 4ea 교정");
+  var sCorn = fp.sanitizeQuantityAndSize(4, 4, "pack", "CORN ON THE COB SWEET 4P");
+  assert(sCorn.quantity === 1 && sCorn.sizeValue === 4 && sCorn.sizeUnit === "ea",
+    "CORN ON THE COB SWEET 4P (4×4pack) → 1 × 4ea 교정");
+  var sSweetPot = fp.sanitizeQuantityAndSize(3, 3, "ea", "POTATO SWEET MURASAKI 3");
+  assert(sSweetPot.quantity === 1 && sSweetPot.sizeValue === 3 && sSweetPot.sizeUnit === "ea",
+    "POTATO SWEET MURASAKI 3 (3×3ea) → 1 × 3ea 교정");
+  var sPint = fp.sanitizeQuantityAndSize(1, 1, "pack", "HEAVY CREAM PINT");
+  assert(sPint.quantity === 1 && sPint.sizeValue === 16 && sPint.sizeUnit === "fl_oz",
+    "HEAVY CREAM PINT → 16 fl_oz 교정");
+  var sMultiBuy = fp.sanitizeQuantityAndSize(3, 1, "ea", "BANANA EACH");
+  assert(sMultiBuy.quantity === 3 && sMultiBuy.sizeValue === 1 && sMultiBuy.sizeUnit === "ea",
+    "BANANA EACH (3×1ea) 정상 보존");
+
+  var bananaScale = NuvoriModel.computePackageScale({
+    name: "바나나", categoryCode: "stone_tropical_fruit",
+    quantity: 7, sizeValue: 1, sizeUnit: "ea",
+    baselineSizeAmount: 1, baselineSizeGroup: "count", cycleDays: 5
+  });
+  assert(bananaScale.scale < 1.3 && bananaScale.effectiveCycleDays <= 6,
+    "바나나 7개 구매가 1ea 기준으로 3x 폭발하지 않음 (scale=" + bananaScale.scale.toFixed(2) + ", eff=" + bananaScale.effectiveCycleDays + ")");
+});
+
+// ============================================================
 console.log("========================================");
 console.log("총 " + (passed + failed) + " assertions — 통과 " + passed + ", 실패 " + failed);
 if (failed > 0) {

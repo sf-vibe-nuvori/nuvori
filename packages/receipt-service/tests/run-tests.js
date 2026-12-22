@@ -31,6 +31,13 @@ function describe(name, fn) {
   console.log("  -> " + (failed === bf ? "OK" : "FAIL") + " (" + (passed - bp) + " assertions)\n");
 }
 
+async function describeAsync(name, fn) {
+  var bp = passed, bf = failed;
+  console.log(name);
+  await fn();
+  console.log("  -> " + (failed === bf ? "OK" : "FAIL") + " (" + (passed - bp) + " assertions)\n");
+}
+
 async function runAll() {
   describe("노이즈 필터링 & Draft 정규화 (quantity/size 보존)", function () {
     assert(receiptService.isNonGroceryNoise("SALES TAX") === true, "TAX 제외");
@@ -468,6 +475,109 @@ async function runAll() {
       "과거 영수증 삭제 후에도 최신 영수증의 '우유' 유지 (사라지지 않음)");
     assert(!revOld.nextState.items.some(function (x) { return x.name === "계란"; }),
       "과거 영수증에만 있던 '계란'은 정상 제거");
+  });
+
+  // ── 9. 비식품 자동 제외 경고(excludedNonFood) + 동일 영수증 중복 라인 합산 + POS 가드 ──
+  await describeAsync("비식품 자동 제외 경고 + 중복 라인 수량 합산 + 수량×용량 이중곱셈 방지 + parse-receipt.mjs", async function () {
+    var todayReal = "2026-12-22";
+
+    // 9a) api/parse-receipt.mjs normalizeParsedPayload 실전 케이스 검증 (Costco + TJ's)
+    var parseMod = await import("../../../api/parse-receipt.mjs");
+    var normPayload = parseMod.normalizeParsedPayload({
+      isValidGroceryReceipt: true,
+      reason: "",
+      receipts: [{
+        storeName: "Costco Wholesale",
+        purchaseDate: "2026-12-12",
+        items: [
+          { name: "뉴트레인", rawName: "1654375 NEUT RAINBTH", price: 14.99, quantity: 1, categoryCode: "other_grocery", stapleTier: "regular", cycleDays: 14 },
+          { name: "수퍼 네이처", rawName: "1924746 SUPER NATURE", price: 19.99, quantity: 1, categoryCode: "other_grocery", stapleTier: "regular", cycleDays: 14 },
+          { name: "파인애플 소스", rawName: "1075037 PINEAPL SAUS", price: 14.99, quantity: 1, categoryCode: "liquid_condiments_sauces", stapleTier: "regular", cycleDays: 60 },
+          { name: "토마토 주스", rawName: "A-TOMATO ROMA ORGANIC 1L", price: 2.99, quantity: 1, sizeValue: 1, sizeUnit: "l", categoryCode: "beverages_juice_soda", stapleTier: "regular", cycleDays: 10 },
+          { name: "체리 무화과 빵", rawName: "1959177 CHERRY + FIG", price: 8.99, quantity: 1, categoryCode: "soft_berries", stapleTier: "regular", cycleDays: 4 },
+          { name: "브리오슈 번", rawName: "BRIOCHE BUNS 4 PK", price: 4.49, quantity: 4, sizeValue: 4, sizeUnit: "pack", categoryCode: "bread_bakery", stapleTier: "regular", cycleDays: 6 }
+        ]
+      }]
+    }, todayReal, []);
+
+    assert(normPayload.isValidGroceryReceipt === true, "정상 식료품 영수증 판정");
+    assert(normPayload.excludedNonFood.length === 2, "샴푸(SUPER NATURE) + 바디워시(NEUT RAINBTH) 2건 비식품 격리 (got " + normPayload.excludedNonFood.length + ")");
+    assert(normPayload.items.length === 4, "식료품 4건만 items에 잔류 (got " + normPayload.items.length + ")");
+    var pSaus = normPayload.items.find(function (x) { return x.rawName === "1075037 PINEAPL SAUS"; });
+    assert(pSaus && pSaus.name === "파인애플 소시지" && pSaus.categoryCode === "deli_ham_sausage" && pSaus.storageLocation === "fridge",
+      "PINEAPL SAUS → 파인애플 소시지(deli_ham_sausage/fridge) 자동 교정");
+    var pTom = normPayload.items.find(function (x) { return x.rawName === "A-TOMATO ROMA ORGANIC 1L"; });
+    assert(pTom && pTom.name === "토마토" && pTom.categoryCode === "fruiting_veg" && pTom.sizeUnit === "lb",
+      "A-TOMATO ROMA ORGANIC 1L → 토마토(fruiting_veg, 1lb) 자동 교정");
+    var pBread = normPayload.items.find(function (x) { return x.rawName === "1959177 CHERRY + FIG"; });
+    assert(pBread && pBread.name === "체리 무화과 빵" && pBread.categoryCode === "bread_bakery",
+      "체리 무화과 빵이 체리로 파괴되지 않고 bread_bakery 유지");
+    var pBun = normPayload.items.find(function (x) { return x.rawName === "BRIOCHE BUNS 4 PK"; });
+    assert(pBun && pBun.quantity === 1 && pBun.sizeValue === 4 && pBun.sizeUnit === "ea",
+      "BRIOCHE BUNS 4 PK 이중곱셈 차단 (1 × 4ea)");
+
+    // 9b) parseReceiptFromBase64 → excludedNonFood가 draft로 전달되고, 비식품만 있는 영수증도 경고로 노출
+    var mockNfApi = {
+      parseReceipt: function () {
+        return Promise.resolve(normPayload);
+      }
+    };
+    var parsedRes = await receiptService.parseReceiptFromBase64({
+      imageBase64: "abc",
+      todayIso: todayReal,
+      apiClient: mockNfApi
+    });
+    assert(parsedRes.ok === true && parsedRes.excludedNonFoodCount === 2, "parseReceiptFromBase64 excludedNonFoodCount=2 전파");
+    assert(parsedRes.draft.excludedNonFood.length === 2 && parsedRes.draft.nonFoodWarningDismissed === false,
+      "저장 전 경고용 excludedNonFood 목록 보존");
+
+    // 비식품은 commit해도 인벤토리에 절대 저장되지 않음
+    var commitNf = receiptService.commitDraftToDomainState({ items: [], receipts: [] }, parsedRes.draft, {
+      model: model, storeLib: storeLib, todayIso: todayReal, dayOffset: 0, nowMs: 9100
+    });
+    assert(commitNf.ok === true && commitNf.nextState.items.length === 4, "커밋 시 비식품 2개 제외되고 식료품 4개만 저장");
+    assert(!commitNf.nextState.items.some(function (x) { return x.name.indexOf("뉴트") !== -1 || x.name.indexOf("수퍼 네이처") !== -1; }),
+      "인벤토리에 비식품 0건 보장");
+
+    // 9c) 동일 영수증 내 같은 품목 2줄 (177 4LB ORG FUJI × 2, EGGS × 2) → 수량·금액 합산!
+    var dupDraft = receiptService.createDraftFromOcr({
+      storeName: "Costco Wholesale",
+      purchaseDate: "2026-12-12",
+      items: [
+        { name: "사과", rawName: "177 4LB ORG FUJI", price: 8.49, quantity: 1, sizeValue: 4, sizeUnit: "lb", categoryCode: "hard_fruit", cycleDays: 12 },
+        { name: "사과", rawName: "177 4LB ORG FUJI", price: 8.49, quantity: 1, sizeValue: 4, sizeUnit: "lb", categoryCode: "hard_fruit", cycleDays: 12 },
+        { name: "계란", rawName: "EGGS LARGE BROWN PASTURE", price: 5.99, quantity: 1, categoryCode: "eggs", cycleDays: 12 },
+        { name: "계란", rawName: "EGGS LARGE BROWN PASTURE", price: 5.99, quantity: 1, categoryCode: "eggs", cycleDays: 12 }
+      ]
+    }, todayReal);
+    var dupCommit = receiptService.commitDraftToDomainState({ items: [], receipts: [] }, dupDraft, {
+      model: model, storeLib: storeLib, todayIso: todayReal, dayOffset: 0, nowMs: 9200
+    });
+    assert(dupCommit.ok === true && dupCommit.nextState.items.length === 2, "동일 영수증 중복 라인 2쌍 → 고유 품목 2개로 통합");
+    var appleDup = dupCommit.nextState.items.find(function (x) { return x.name === "사과"; });
+    var eggDup = dupCommit.nextState.items.find(function (x) { return x.name === "계란"; });
+    assert(appleDup && appleDup.quantity === 2 && appleDup.sizeValue === 4 && appleDup.sizeUnit === "lb" && Math.abs(appleDup.price - 16.98) < 0.01,
+      "사과 4lb 2줄 → quantity=2(8lb), price=$16.98 합산 (got qty=" + (appleDup && appleDup.quantity) + ", $" + (appleDup && appleDup.price) + ")");
+    assert(eggDup && eggDup.quantity === 2 && Math.abs(eggDup.price - 11.98) < 0.01,
+      "계란 2줄 → quantity=2, price=$11.98 합산 (got qty=" + (eggDup && eggDup.quantity) + ", $" + (eggDup && eggDup.price) + ")");
+
+    // 9d) 같은 날 2곳 마트 바나나 구매 시 baseline=1ea 오염 및 cycleDays 4일 붕괴 방지
+    var sBan = { items: [], receipts: [] };
+    var b1 = receiptService.commitDraftToDomainState(sBan, receiptService.createDraftFromOcr({
+      storeName: "Trader Joe's", purchaseDate: "2026-11-30",
+      items: [{ name: "바나나", rawName: "Banana Organic", price: 2.03, quantity: 7, sizeValue: 1, sizeUnit: "ea", categoryCode: "stone_tropical_fruit", cycleDays: 5 }]
+    }, todayReal), { model: model, storeLib: storeLib, todayIso: todayReal, dayOffset: 0, nowMs: 9300 }).nextState;
+    var b2 = receiptService.commitDraftToDomainState(b1, receiptService.createDraftFromOcr({
+      storeName: "Trader Joe's", purchaseDate: "2026-12-05",
+      items: [{ name: "바나나", rawName: "BANANA EACH", price: 0.69, quantity: 3, sizeValue: 1, sizeUnit: "ea", categoryCode: "stone_tropical_fruit", cycleDays: 5 }]
+    }, todayReal), { model: model, storeLib: storeLib, todayIso: todayReal, dayOffset: 0, nowMs: 9400 }).nextState;
+    var b3 = receiptService.commitDraftToDomainState(b2, receiptService.createDraftFromOcr({
+      storeName: "Foothill Produce", purchaseDate: "2026-12-05",
+      items: [{ name: "바나나", rawName: "BANANA", price: 1.73, quantity: 1, sizeValue: 2.94, sizeUnit: "lb", categoryCode: "stone_tropical_fruit", cycleDays: 5 }]
+    }, todayReal), { model: model, storeLib: storeLib, todayIso: todayReal, dayOffset: 0, nowMs: 9500 }).nextState;
+    var banItem = b3.items.find(function (x) { return x.name === "바나나"; });
+    assert(banItem && banItem.baselineSizeAmount >= 4 && banItem.cycleDays >= 5,
+      "바나나 낱개(1ea) 구매 및 당일 2회 구매에도 baseline>=4, cycleDays>=5 유지 (got base=" + (banItem && banItem.baselineSizeAmount) + ", cyc=" + (banItem && banItem.cycleDays) + ")");
   });
 
   console.log("========================================");
