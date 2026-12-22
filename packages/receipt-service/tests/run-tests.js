@@ -173,8 +173,8 @@ async function runAll() {
     var bigMilkItem = cBigMilk.nextState.items[0];
     assert(bigMilkItem.baselineSizeAmount === 1000 && bigMilkItem.baselineSizeGroup === "volume_ml",
       "첫 구매 1.89L여도 기준 유닛은 카테고리 표준 1000ml 고정 (got " + bigMilkItem.baselineSizeAmount + ")");
-    assert(model.computeEffectiveCycleDays(bigMilkItem) === 14,
-      "1.89L 우유 유효 소비주기 = 14일 (got " + model.computeEffectiveCycleDays(bigMilkItem) + ")");
+    assert(model.computeEffectiveCycleDays(bigMilkItem) === 13,
+      "1.89L 단일 통 우유 유효 소비주기 = 개봉 상한 캡 13일 (got " + model.computeEffectiveCycleDays(bigMilkItem) + ")");
     // 14일 뒤 재구매 시 1L 기준으로 정규화(14 / 1.72 ≈ 8.1)되어 기본 8일 유지!
     var dBigMilk2 = receiptService.createDraftFromOcr({
       storeName: "Costco",
