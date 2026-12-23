@@ -154,8 +154,8 @@ async function runAll() {
     var kkItem = cPrior.nextState.items.find(function (x) { return x.name === "대림 선 꼬들무"; });
     var ramenItem = cPrior.nextState.items.find(function (x) { return x.name === "신라면 5봉지"; });
     var manduItem = cPrior.nextState.items.find(function (x) { return x.name === "비비고 왕교자"; });
-    assert(kkItem && kkItem.categoryCode === "pickled_banchan" && kkItem.cycleDays === 12 && kkItem.storageLocation === "fridge",
-      "꼬들무: pickled_banchan / 12일 / fridge");
+    assert(kkItem && kkItem.categoryCode === "pickled_banchan" && kkItem.cycleDays === 10 && kkItem.storageLocation === "fridge",
+      "꼬들무: pickled_banchan / 10일 / fridge");
     assert(ramenItem && ramenItem.categoryCode === "instant_noodles_ramen" && ramenItem.storageLocation === "pantry",
       "신라면: instant_noodles_ramen / pantry");
     assert(manduItem && manduItem.categoryCode === "frozen_dumplings_meals" && manduItem.storageLocation === "freezer",
@@ -173,8 +173,8 @@ async function runAll() {
     var bigMilkItem = cBigMilk.nextState.items[0];
     assert(bigMilkItem.baselineSizeAmount === 1000 && bigMilkItem.baselineSizeGroup === "volume_ml",
       "첫 구매 1.89L여도 기준 유닛은 카테고리 표준 1000ml 고정 (got " + bigMilkItem.baselineSizeAmount + ")");
-    assert(model.computeEffectiveCycleDays(bigMilkItem) === 13,
-      "1.89L 단일 통 우유 유효 소비주기 = 개봉 상한 캡 13일 (got " + model.computeEffectiveCycleDays(bigMilkItem) + ")");
+    assert(model.computeEffectiveCycleDays(bigMilkItem) === 10,
+      "1.89L 단일 통 우유 유효 소비주기 = 개봉 상한 캡 10일 (got " + model.computeEffectiveCycleDays(bigMilkItem) + ")");
     // 14일 뒤 재구매 시 1L 기준으로 정규화(14 / 1.72 ≈ 8.1)되어 기본 8일 유지!
     var dBigMilk2 = receiptService.createDraftFromOcr({
       storeName: "Costco",

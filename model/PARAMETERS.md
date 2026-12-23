@@ -56,7 +56,7 @@
 
 ### 2.7 구매 판정 임계값 & 2축 분리
 - 엔진 (`evaluateItemAtDate`, v2):
-  - **축 1 (재고 충분 여부 `isSufficient`)**: 고정 75% 폐기 → **`잔여일 ≤ min(3일, max(1일, round(유효주기 × 0.2)))`** (구매 당일 `elapsed = 0`은 항상 충분). 대용량 유효주기에는 47종 카테고리의 `openedShelfLifeDays` / `unopenedShelfLifeDays` 상한 캡 적용 (`cycleDaysManual = true` 제외).
+  - **축 1 (재고 충분 여부 `isSufficient`)**: 고정 75% 폐기 → **`잔여일 ≤ min(3일, max(1일, round(유효주기 × 0.2)))`** (구매 당일 `elapsed = 0`은 항상 충분). 대용량 스케일링은 `ratio^0.65` (`[0.4, 2.2]`)로 탄력성 반영 후 47종 카테고리의 `openedShelfLifeDays` (단일 신선 용기 `×1.2`) / `unopenedShelfLifeDays` 상한 캡 적용 (`cycleDaysManual = true` 제외).
   - **축 2 (구매 습관 `isRegular`)**: 기회 정규화 Beta-Binomial $P(\text{자주} \mid \text{이력}) = (\alpha_0 + S) / (\alpha_0 + \beta_0 + S + F) \ge 0.50$.
     - Prior: `p0 = { core_staple: 0.78, regular: 0.35, specialty: 0.12 }`, 강도 `s0 = 1.6`.
     - `S`: 첫 구매 제외 서로 다른 날짜 재구매의 지수 반감기 합 ($H_{\text{days}} = \text{clamp}(6 \times T, 45, 365)$).

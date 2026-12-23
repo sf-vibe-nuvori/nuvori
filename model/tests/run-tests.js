@@ -318,32 +318,34 @@ describe("quantity & size 단위 정규화 및 유효 소비주기 스케일링"
   assert(computeEffectiveCycleDays({ name: "우유", cycleDays: 8 }) === 8, "레거시 우유 → 8일 유지");
   assert(computeEffectiveCycleDays({ name: "우유", cycleDays: 8, quantity: 1, sizeValue: null, sizeUnit: null }) === 8, "1팩 크기 미표기 → 8일 유지");
 
-  // 우유 2L(단일 통) → 개봉 상한 캡(13일) 내로 유효 주기 증가 (1L 8일보다 오래 감)
+  // 우유 2L(단일 통) → 개봉 상한 캡(10일) 내로 유효 주기 증가 (1L 8일보다 오래 감)
   var milk2L = computeEffectiveCycleDays({ name: "우유", cycleDays: 8, quantity: 1, sizeValue: 2, sizeUnit: "l" });
-  assert(milk2L > 8 && milk2L <= 14, "우유 2L(단일 통)는 1L(8일)보다 오래 가되 개봉 상한(13일) 이내 (got " + milk2L + ")");
+  assert(milk2L > 8 && milk2L <= 10, "우유 2L(단일 통)는 1L(8일)보다 오래 가되 개봉 상한(10일) 이내 (got " + milk2L + ")");
 
-  // 우유 2팩 × 1L(멀티팩) → 미개봉 상한(14일)까지 허용
+  // 우유 2팩 × 1L(멀티팩) → 미개봉 상한(12일)까지 허용
   var milk2x1L = computeEffectiveCycleDays({ name: "우유", cycleDays: 8, quantity: 2, sizeValue: 1, sizeUnit: "l" });
-  assert(milk2x1L === 14 && milk2x1L >= milk2L, "멀티팩 2×1L은 미개봉 유통기한(14일)까지 허용 (got " + milk2x1L + ")");
+  assert(milk2x1L === 12 && milk2x1L >= milk2L, "멀티팩 2×1L은 미개봉 유통기한(12일)까지 허용 (got " + milk2x1L + ")");
 
   // 소용량(우유 250ml = 0.25x) → 하한 0.4x 클램프 적용 (8 * 0.4 = 3일)
   var milkSmall = computeEffectiveCycleDays({ name: "우유", cycleDays: 8, quantity: 1, sizeValue: 250, sizeUnit: "ml" });
   assert(milkSmall >= 3 && milkSmall < 8, "소용량 우유 250ml → 하한 클램프 (got " + milkSmall + ")");
 
-  // OCR 오인식 방어 + 유통기한 캡: 우유 50 gal → 스케일 3.0x(24일)에 유통기한 캡(13일)까지 이중 적용
+  // OCR 오인식 방어 + 유통기한 캡: 우유 50 gal → 스케일 2.2x(18일)에 개봉 상한 캡(10일)까지 이중 적용
   var milkHuge = computeEffectiveCycleDays({ name: "우유", cycleDays: 8, quantity: 1, sizeValue: 50, sizeUnit: "gal" });
-  assert(milkHuge === 13, "초대형 신선 우유도 개봉 유통기한 상한(13일) 캡 적용 (got " + milkHuge + ")");
-  // 단, 사용자가 수동 주기(cycleDaysManual=true)로 지정하면 유통기한 캡이 덮어쓰지 않음
+  assert(milkHuge === 10, "초대형 신선 우유도 개봉 유통기한 상한(10일) 캡 적용 (got " + milkHuge + ")");
+  // 단, 사용자가 수동 주기(cycleDaysManual=true)로 지정하면 유통기한 캡이 덮어쓰지 않음 (2.2x 클램프=18일)
   var milkManual = computeEffectiveCycleDays({ name: "우유", cycleDays: 8, cycleDaysManual: true, quantity: 1, sizeValue: 50, sizeUnit: "gal" });
-  assert(milkManual === 24, "수동 주기(cycleDaysManual=true)는 유통기한 캡 우회 (got " + milkManual + ")");
+  assert(milkManual === 18, "수동 주기(cycleDaysManual=true)는 유통기한 캡 우회 (got " + milkManual + ")");
 
-  // 대용량 상식 유통기한 캡 검증: 파인애플 소시지 3lb(30->21일), 감자 10lb(42->30일), 그릭 요거트 48oz(20->13일)
-  var saus3lb = computeEffectiveCycleDays({ name: "파인애플 소시지", categoryCode: "deli_ham_sausage", cycleDays: 10, quantity: 1, sizeValue: 3, sizeUnit: "lb" });
-  assert(saus3lb === 21, "파인애플 소시지 3lb → 냉장 가공육 유통기한 상한 21일 캡 (got " + saus3lb + ")");
-  var pot10lb = computeEffectiveCycleDays({ name: "감자", categoryCode: "root_allium_veg", cycleDays: 14, quantity: 1, sizeValue: 10, sizeUnit: "lb" });
-  assert(pot10lb === 30, "감자 10lb → 실온 보관 상한 30일 캡 (got " + pot10lb + ")");
-  var yog48oz = computeEffectiveCycleDays({ name: "그릭 요거트", categoryCode: "yogurt_kefir", cycleDays: 8, quantity: 1, sizeValue: 48, sizeUnit: "oz" });
-  assert(yog48oz === 13, "그릭 요거트 48oz 단일 통 → 개봉 상한 13일 캡 (got " + yog48oz + ")");
+  // 대용량 상식 유통기한 캡 검증: 파인애플 소시지 3lb(14일), 감자/양파 10lb(15일), 그릭 요거트 48oz(12일), 양배추 1.78lb(6일)
+  var saus3lb = computeEffectiveCycleDays({ name: "파인애플 소시지", categoryCode: "deli_ham_sausage", cycleDays: 7, quantity: 1, sizeValue: 3, sizeUnit: "lb" });
+  assert(saus3lb === 14, "파인애플 소시지 3lb → 냉장 가공육 유통기한 상한 14일 (got " + saus3lb + ")");
+  var pot10lb = computeEffectiveCycleDays({ name: "감자", categoryCode: "root_allium_veg", cycleDays: 7, quantity: 1, sizeValue: 10, sizeUnit: "lb" });
+  assert(pot10lb === 15, "감자 10lb → 실온 보관 상한 15일 (got " + pot10lb + ")");
+  var yog48oz = computeEffectiveCycleDays({ name: "그릭 요거트", categoryCode: "yogurt_kefir", cycleDays: 7, quantity: 1, sizeValue: 48, sizeUnit: "oz" });
+  assert(yog48oz === 12, "그릭 요거트 48oz 단일 통 → 개봉 상한 12일 캡 (got " + yog48oz + ")");
+  var cab178 = computeEffectiveCycleDays({ name: "양배추", categoryCode: "cruciferous_stalk_veg", cycleDays: 5, quantity: 1, sizeValue: 1.78, sizeUnit: "lb" });
+  assert(cab178 === 6, "양배추 1.78lb(1통) → 현실 소비주기 6일 (got " + cab178 + ")");
 
   // 크기 미표기 + 수량 2개 → quantity^0.85 스케일 적용 (두부 2팩은 미개봉 23일 이내 14일)
   var tofu2 = computeEffectiveCycleDays({ name: "두부", cycleDays: 8, quantity: 2 });
@@ -380,7 +382,7 @@ describe("evaluateItemAtDate & predictInventory — UI 독립 예측 파사드",
     },
     {
       id: "i2", name: "대용량 우유", price: 8.99, lastStore: "Costco",
-      lastPurchaseDate: "2026-11-20", quantity: 1, sizeValue: 2, sizeUnit: "l",
+      lastPurchaseDate: "2026-11-20", quantity: 2, sizeValue: 1, sizeUnit: "l",
       cycleDays: 8, manualNeedToBuy: false
     },
     {
@@ -484,8 +486,8 @@ describe("2축 직교 모델(재고 충분 × 기회 정규화 베이지안 습�
   assert(sDay50.isSufficient === true && sDay50.needToBuy === false, "간장(60일) +50일(잔여 10일) → 최대 3일 리드타임 캡으로 아직 충분!");
   assert(sDay58.isSufficient === false && sDay58.isRegular === true && sDay58.needToBuy === true, "간장(60일) +58일(잔여 2일) → 자주·부족 전환");
 
-  // 7) 1개짜리 소량 장보기(Safeway 양배추)가 충분한 장주기 품목(감자 30일)에 패널티를 주지 않음
-  var pot = { id: "p1", name: "감자", categoryCode: "root_allium_veg", price: 4.99, lastPurchaseDate: "2026-12-12", cycleDays: 14, quantity: 1, sizeValue: 10, sizeUnit: "lb" };
+  // 7) 1개짜리 소량 장보기(Safeway 양배추)가 충분한 장주기 품목(감자 15일)에 패널티를 주지 않음
+  var pot = { id: "p1", name: "감자", categoryCode: "root_allium_veg", price: 4.99, lastPurchaseDate: "2026-12-12", cycleDays: 7, quantity: 1, sizeValue: 10, sizeUnit: "lb" };
   var potEval = evaluateItemAtDate(pot, {
     todayIso: "2026-12-22", dayOffset: 0,
     receipts: [
@@ -493,8 +495,8 @@ describe("2축 직교 모델(재고 충분 × 기회 정규화 베이지안 습�
       { id: "r_s", storeName: "Safeway", purchaseDate: "2026-12-13", items: [{ id: "c1", name: "양배추" }] }
     ]
   });
-  assert(potEval.effectiveCycleDays === 30 && potEval.habitEvidence.fTrip === 0 && potEval.isRegular === true && potEval.isSufficient === true,
-    "감자 10lb(30일 캡)는 보유 중 타 마트 방문으로 fTrip 증가 0, 자주·충분 유지");
+  assert(potEval.effectiveCycleDays === 15 && potEval.habitEvidence.fTrip === 0 && potEval.isRegular === true && potEval.isSufficient === true,
+    "감자 10lb(15일 캡)는 보유 중 타 마트 방문으로 fTrip 증가 0, 자주·충분 유지");
 
   // 8) 사용자 1탭 오버라이드(stapleOverride) + dismissed + manualNeedToBuy
   var eggUserOcc = Object.assign({}, egg1x, { stapleOverride: "occasional" });
@@ -589,33 +591,33 @@ describe("Food Category Prior KB (food-priors.js) — 47종 외부 근거 기반
 
   // 핵심 실전 매칭 + 부정어 가드 (대림 선 꼬들무 90일 환각 원천 차단!)
   var kk = fp.resolveFoodPrior({ name: "대림 선 꼬들무", rawCycleDays: 90 });
-  assert(kk.categoryCode === "pickled_banchan" && kk.baseCycleDays === 12 && kk.openedShelfLifeDays === 21 && kk.defaultStorage === "fridge",
-    "대림 선 꼬들무(raw 90일) → pickled_banchan 12일 / 상한 21일 / fridge (got " + JSON.stringify(kk) + ")");
+  assert(kk.categoryCode === "pickled_banchan" && kk.baseCycleDays === 10 && kk.openedShelfLifeDays === 18 && kk.defaultStorage === "fridge",
+    "대림 선 꼬들무(raw 90일) → pickled_banchan 10일 / 상한 18일 / fridge (got " + JSON.stringify(kk) + ")");
 
   var egg = fp.resolveFoodPrior({ name: "무항생제 계란 30구" });
-  assert(egg.categoryCode === "eggs" && egg.baseCycleDays === 12, "무항생제 계란 → eggs (무 오매칭 방지)");
+  assert(egg.categoryCode === "eggs" && egg.baseCycleDays === 8, "무항생제 계란 → eggs 8일 (무 오매칭 방지)");
 
   var crab = fp.resolveFoodPrior({ name: "간장게장" });
-  assert(crab.categoryCode === "fresh_banchan_namul" && crab.baseCycleDays === 5, "간장게장 → fresh_banchan_namul 5일 (간장 60일 오매칭 방지)");
+  assert(crab.categoryCode === "fresh_banchan_namul" && crab.baseCycleDays === 4, "간장게장 → fresh_banchan_namul 4일 (간장 45일 오매칭 방지)");
 
   var sauce = fp.resolveFoodPrior({ name: "순두부 찌개 양념" });
   assert(sauce.categoryCode === "liquid_condiments_sauces", "순두부 찌개 양념 → liquid_condiments_sauces (두부 오매칭 방지)");
 
   var saltBread = fp.resolveFoodPrior({ name: "소금빵" });
-  assert(saltBread.categoryCode === "bread_bakery", "소금빵 → bread_bakery (소금 60일 오매칭 방지)");
+  assert(saltBread.categoryCode === "bread_bakery", "소금빵 → bread_bakery (소금 45일 오매칭 방지)");
 
   var oatMilk = fp.resolveFoodPrior({ name: "오트밀크 1L" });
-  assert(oatMilk.categoryCode === "milk_fresh_dairy" && oatMilk.baseCycleDays === 8, "오트밀크 → milk_fresh_dairy");
+  assert(oatMilk.categoryCode === "milk_fresh_dairy" && oatMilk.baseCycleDays === 6, "오트밀크 → milk_fresh_dairy 6일");
 
   var mandu = fp.resolveFoodPrior({ name: "비비고 왕교자" });
-  assert(mandu.categoryCode === "frozen_dumplings_meals" && mandu.defaultStorage === "freezer", "비비고 왕교자 → freezer");
+  assert(mandu.categoryCode === "frozen_dumplings_meals" && mandu.baseCycleDays === 10 && mandu.defaultStorage === "freezer", "비비고 왕교자 → freezer 10일");
 
   var ramen = fp.resolveFoodPrior({ name: "신라면 5봉지" });
   assert(ramen.categoryCode === "instant_noodles_ramen" && ramen.defaultStorage === "pantry", "신라면 → pantry");
 
   var unknown = fp.resolveFoodPrior({ name: "미지의 수입 특산품", rawCycleDays: 90 });
-  assert(unknown.categoryCode === "other_grocery" && unknown.baseCycleDays === 30,
-    "미분류 품목 rawCycleDays=90 → 30일 상한 캡 (got " + unknown.baseCycleDays + ")");
+  assert(unknown.categoryCode === "other_grocery" && unknown.baseCycleDays === 21,
+    "미분류 품목 rawCycleDays=90 → 21일 상한 캡 (got " + unknown.baseCycleDays + ")");
 
   // 가구원 수 보정 (1인 가구↑, 4인 가구↓, 개봉 상한 준수)
   var kk1 = fp.resolveFoodPrior({ name: "대림 선 꼬들무", householdSize: 1 });
@@ -655,7 +657,7 @@ describe("Food Category Prior KB (food-priors.js) — 47종 외부 근거 기반
   assert(kkCal.priorSource === "db_calibrated" && kkCal.baseCycleDays === 16,
     "DB 익명 집계(n=20, median=18) EB 블렌드: (10*12+20*18)/30 = 16일 (got " + kkCal.baseCycleDays + ")");
   fp.resetToBuiltinPriors();
-  assert(fp.resolveFoodPrior({ name: "대림 선 꼬들무" }).baseCycleDays === 12, "resetToBuiltinPriors 원복 완료");
+  assert(fp.resolveFoodPrior({ name: "대림 선 꼬들무" }).baseCycleDays === 10, "resetToBuiltinPriors 원복 완료");
 });
 
 // ============================================================

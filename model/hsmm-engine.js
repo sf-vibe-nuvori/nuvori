@@ -34,9 +34,10 @@
     bunch: { group: "count", factor: 1 }
   };
 
-  var PACKAGE_SCALE_EXPONENT = 0.85;
+  // 대용량 소비 탄력성(Package Size Elasticity): 2배 용량 → 약 1.57배, 최대 2.2배 상한
+  var PACKAGE_SCALE_EXPONENT = 0.65;
   var PACKAGE_SCALE_MIN = 0.4;
-  var PACKAGE_SCALE_MAX = 3.0;
+  var PACKAGE_SCALE_MAX = 2.2;
   var ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
   function getFoodPriors() {
@@ -305,7 +306,7 @@
     var catCode = prior.categoryCode || item.categoryCode || "";
     if (qty <= 1 && OPENED_SENSITIVE_CATEGORIES[catCode] && opened !== null) {
       // 단일 개봉 용기 신선품(예: 48oz 그릭 요거트 1통, 2L 우유 1통): 개봉 보관 상한 근처로 제한
-      cap = Math.min(cap, Math.max(opened, Math.round(opened * 1.3)));
+      cap = Math.min(cap, Math.max(opened, Math.round(opened * 1.2)));
     }
     return cap;
   }
