@@ -2,7 +2,7 @@
 
 `hsmm-engine.js`(배포용 경량 엔진)와 `simulation/hhmm_pomdp_simulation.py`(300가구 × 365일 몬테카를로 검증)의
 파라미터 일치/불일치를 기록한 문서다. **불일치는 기록만 하고 수정하지 않는다** (루트 CLAUDE.md 경계 규칙).
-기준 시점: 2026-11-25, `feat/model` 브랜치.
+기준 시점: 2026-12-23, `main` 브랜치 (2축 직교 모델 + 유통기한 캡 + 기회 정규화 Beta-Binomial 습관 모델 반영).
 
 상태 인덱스 주의: 엔진은 `{pSurplus, pNormal, pDepleted}` (S2→S1→S0 순서 개념), 시뮬레이션 벡터는 `[S0, S1, S2]`
 (index 0 = Depleted). 순서 표기는 다르지만 의미론은 동일하다.
@@ -54,11 +54,17 @@
 | 마른오징어·코코넛밀크 | 기본값 10 (미등록) | episodic 42.0 | 불일치 (엔진에 episodic 티어 없음) |
 | 기본값 | 10 (미등록 품목) | 해당 없음 | — |
 
-### 2.7 구매 판정 임계값
-- 엔진: `isShort` — pDepleted ≥ **0.24 고정** 또는 경과 ≥ round(**0.75**·cycleDays)
+### 2.7 구매 판정 임계값 & 2축 분리
+- 엔진 (`evaluateItemAtDate`, v2):
+  - **축 1 (재고 충분 여부 `isSufficient`)**: 고정 75% 폐기 → **`잔여일 ≤ min(3일, max(1일, round(유효주기 × 0.2)))`** (구매 당일 `elapsed = 0`은 항상 충분). 대용량 유효주기에는 47종 카테고리의 `openedShelfLifeDays` / `unopenedShelfLifeDays` 상한 캡 적용 (`cycleDaysManual = true` 제외).
+  - **축 2 (구매 습관 `isRegular`)**: 기회 정규화 Beta-Binomial $P(\text{자주} \mid \text{이력}) = (\alpha_0 + S) / (\alpha_0 + \beta_0 + S + F) \ge 0.50$.
+    - Prior: `p0 = { core_staple: 0.78, regular: 0.35, specialty: 0.12 }`, 강도 `s0 = 1.6`.
+    - `S`: 첫 구매 제외 서로 다른 날짜 재구매의 지수 반감기 합 ($H_{\text{days}} = \text{clamp}(6 \times T, 45, 365)$).
+    - `F`: 부족 시점 이후(overdue)의 `0.25·fTime + 0.75·min(fTrip, fTime + 1.0) + 0.75·subSignals` (좁은 대체 카테고리 5종 한정).
+  - **쇼핑 리스트 진입 (현재 스콥)**: `needToBuy = manualBuy || (!isSufficient && isRegular)`.
+  - *(레거시 호환 함수 `evaluateItemForOffset`만 기존 `pDepleted ≥ 0.24 || elapsed ≥ round(0.75·cycle)` 규칙 유지)*
 - 시뮬 (Method 4, Newsvendor 비대칭 손실): `thresh = overbuy/(stockout+overbuy)` —
-  fast 0.123, med 0.122, slow 0.118, episodic 0.250 (범주별 가변).
-  엔진의 고정 0.24는 episodic의 0.25와만 유사. POMDP 연령 리셋은 `0.72·est` (엔진 0.75와 근사 불일치).
+  fast 0.123, med 0.122, slow 0.118, episodic 0.250 (범주별 가변). 시뮬레이션에는 2축 Beta-Binomial 습관 모델이 아직 미포함.
 
 ### 2.8 Empirical Bayes 주기 갱신
 - 엔진 (`updateCycleDays`, 신규 추가): `0.7·prev + 0.3·interval` 고정 가중 블렌드.
