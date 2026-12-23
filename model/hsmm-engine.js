@@ -561,6 +561,16 @@
   var HABIT_TIME_DECAY_WEIGHT = 0.25;
   var HABIT_TRIP_DECAY_WEIGHT = 0.75;
   var HABIT_SUBSTITUTE_WEIGHT = 0.75;
+  // 오래된 재구매 S의 품목별 반감기: 품목 유효주기의 6배 (최소 45일 ~ 최대 365일)
+  // 예: 5~7일 신선품 → 45일, 12일 귤 → 72일, 30일 감자 → 180일, 60일 간장 → 360일
+  var HABIT_HALF_LIFE_CYCLES = 6;
+  var HABIT_HALF_LIFE_MIN_DAYS = 45;
+  var HABIT_HALF_LIFE_MAX_DAYS = 365;
+
+  function computeHabitHalfLifeDays(effectiveCycleDays) {
+    var cycle = Math.max(1, Math.round(Number(effectiveCycleDays) || 10));
+    return clamp(Math.round(cycle * HABIT_HALF_LIFE_CYCLES), HABIT_HALF_LIFE_MIN_DAYS, HABIT_HALF_LIFE_MAX_DAYS);
+  }
 
   // 단일 역할 치환이 명확한 좁은 카테고리만 대체 구매 신호로 인정
   // (root_allium_veg처럼 감자/양파가 섞인 광범위 카테고리는 오인 방지를 위해 제외)
@@ -692,8 +702,19 @@
       if (boughtSub) subSignals++;
     }
 
+    // 오래된 재구매 성공(S)의 지수 반감기 감쇠: 첫 발견 구매(sortedBuyDates[0]) 이후의 각 재구매에 적용
+    var sortedBuyDates = Object.keys(buyDates).sort();
+    var halfLifeDays = computeHabitHalfLifeDays(effectiveCycleDays);
+    var decayedSuccesses = 0;
+    for (var bIdx = 1; bIdx < sortedBuyDates.length; bIdx++) {
+      var ageDays = Math.max(0, daysBetweenIso(sortedBuyDates[bIdx], capDate));
+      decayedSuccesses += Math.pow(0.5, ageDays / halfLifeDays);
+    }
+
     return {
       distinctBuyDays: buyDateCount,
+      decayedSuccesses: decayedSuccesses,
+      halfLifeDays: halfLifeDays,
       overdueMissedDays: overdueMissedDays,
       allMissedDays: allMissedDays,
       fTrip: fTrip,
@@ -724,7 +745,19 @@
     var distinctBuyDays = (typeof opts.distinctBuyDays === "number" && isFinite(opts.distinctBuyDays))
       ? Math.max(0, Math.round(opts.distinctBuyDays))
       : k;
-    var successes = Math.max(0, distinctBuyDays - 1);
+    var rawSuccesses = Math.max(0, distinctBuyDays - 1);
+    var halfLifeDays = computeHabitHalfLifeDays(cycle);
+    var successes;
+    if (typeof opts.decayedSuccesses === "number" && isFinite(opts.decayedSuccesses)) {
+      successes = Math.max(0, opts.decayedSuccesses);
+    } else {
+      // 영수증 배열 없이 purchaseCount만 전달된 경우, 최근 구매(elapsed)에서 주기 간격으로 과거 재구매를 근사 감쇠
+      successes = 0;
+      for (var sIdx = 0; sIdx < rawSuccesses; sIdx++) {
+        var approxAge = elapsed + sIdx * cycle;
+        successes += Math.pow(0.5, approxAge / halfLifeDays);
+      }
+    }
 
     // 시간 기반 초과 주기 (무차원): 4일 품목과 60일 품목이 동일 척도로 감쇠
     var fTime = Math.max(0, elapsed - cycle) / cycle;
@@ -771,12 +804,12 @@
     } else {
       isRegular = pRegular >= HABIT_REGULAR_THRESHOLD;
       if (isRegular) {
-        habitReason = successes > 0 ? "repeat_regular" : "core_prior";
+        habitReason = rawSuccesses > 0 ? "repeat_regular" : "core_prior";
       } else if (subSignals > 0) {
         habitReason = "substituted_occasional";
-      } else if (stapleTier === "specialty" && successes === 0) {
+      } else if (stapleTier === "specialty" && rawSuccesses === 0) {
         habitReason = "specialty_occasional";
-      } else if (missedEvidence > 0 && (stapleTier === "core_staple" || successes > 0)) {
+      } else if (missedEvidence > 0 && (stapleTier === "core_staple" || rawSuccesses > 0)) {
         habitReason = "lapsed_regular";
       } else {
         habitReason = "single_purchase_occasional";
@@ -802,7 +835,9 @@
       pRegular: pRegular,
       habitEvidence: {
         priorP0: p0,
+        rawSuccesses: rawSuccesses,
         successes: successes,
+        halfLifeDays: halfLifeDays,
         fTime: fTime,
         fTrip: fTrip,
         subSignals: subSignals,
@@ -881,7 +916,8 @@
       ? item.stapleOverride
       : null;
 
-    // 축 2: 구매 습관 (자주 vs 가끔) — 기회 정규화 베이지안 사후확률
+    // 축 2: 구매 습관 (자주 vs 가끔) — 기회 정규화 베이지안 사후확률 (오래된 재구매 S 반감기 반영)
+    var hasRcptBuys = Boolean(rcptEvidence && rcptEvidence.distinctBuyDays > 0);
     var activeInfo = computeActiveStapleState(elapsed, effectiveCycle, purchaseCount, {
       manualNeedToBuy: manualBuy,
       dismissed: dismissed,
@@ -889,7 +925,8 @@
       stapleOverride: stapleOverride,
       isDepletedSoon: isLowOrDepleted,
       missedTrips: missedTrips,
-      distinctBuyDays: rcptEvidence ? Math.max(rcptEvidence.distinctBuyDays, purchaseCount > 0 && rcptEvidence.distinctBuyDays === 0 ? purchaseCount : 0) : purchaseCount,
+      distinctBuyDays: hasRcptBuys ? rcptEvidence.distinctBuyDays : purchaseCount,
+      decayedSuccesses: hasRcptBuys ? rcptEvidence.decayedSuccesses : undefined,
       fTrip: rcptEvidence ? rcptEvidence.fTrip : undefined,
       subSignals: rcptEvidence ? rcptEvidence.subSignals : 0
     });
@@ -1082,12 +1119,14 @@
     HABIT_PRIOR_P0: HABIT_PRIOR_P0,
     HABIT_PRIOR_STRENGTH: HABIT_PRIOR_STRENGTH,
     HABIT_REGULAR_THRESHOLD: HABIT_REGULAR_THRESHOLD,
+    HABIT_HALF_LIFE_CYCLES: HABIT_HALF_LIFE_CYCLES,
     normalizeSizeUnit: normalizeSizeUnit,
     normalizePackageSize: normalizePackageSize,
     inferDefaultBaselineSize: inferDefaultBaselineSize,
     computePackageScale: computePackageScale,
     computeShelfLifeCapDays: computeShelfLifeCapDays,
     computeShortLeadDays: computeShortLeadDays,
+    computeHabitHalfLifeDays: computeHabitHalfLifeDays,
     computeEffectiveCycleDays: computeEffectiveCycleDays,
     computeActiveStapleState: computeActiveStapleState,
     formatBaselineUnit: formatBaselineUnit,

@@ -537,6 +537,40 @@ describe("2축 직교 모델(재고 충분 × 기회 정규화 베이지안 습�
   assert(sum.occasionalCount === 3, "옵션 C 가끔 사는 것들(행 3,4) = 3개(부라타 치즈, 연어, 마스카포네)");
   assert(sum.dormantCount === 2, "행 4(가끔·부족) = 2개(연어, 마스카포네)");
   assert(approxEq(sum.savedMoney, 15.99, 1e-6), "충분 품목 절약액 = 9.00 + 6.99 = 15.99");
+
+  // 11) 오래된 재구매 S의 품목별 반감기(6 × 유효주기, 45~365일 클램프) & 제철 품목 자동 하강 검증
+  var computeHalfLife = NuvoriModel.computeHabitHalfLifeDays;
+  assert(computeHalfLife(5) === 45, "5일 신선품 반감기 → 하한 45일 (got " + computeHalfLife(5) + ")");
+  assert(computeHalfLife(12) === 72, "12일 귤 반감기 → 6×12=72일 (got " + computeHalfLife(12) + ")");
+  assert(computeHalfLife(30) === 180, "30일 감자 반감기 → 6×30=180일 (got " + computeHalfLife(30) + ")");
+  assert(computeHalfLife(60) === 360, "60일 간장 반감기 → 6×60=360일 (got " + computeHalfLife(60) + ")");
+  assert(computeHalfLife(90) === 365, "90일 장기품 반감기 → 상한 365일 (got " + computeHalfLife(90) + ")");
+
+  // 겨울 귤(12일 주기, 반감기 72일): 11~12월 5회 구매(S_raw=4) → 1월 초엔 자주, 제철 끝난 4월 중순엔 반감기 감쇠로 자연 가끔 전환!
+  var winterMandarin = { id: "wm1", name: "귤", categoryCode: "hard_fruit", price: 6.99, lastStore: "Costco", lastPurchaseDate: "2026-12-30", cycleDays: 12 };
+  var mandarinRcpts = [
+    { id: "m1", storeName: "Costco", purchaseDate: "2026-11-01", items: [{ id: "wm1", name: "귤" }] },
+    { id: "m2", storeName: "Costco", purchaseDate: "2026-11-15", items: [{ id: "wm1", name: "귤" }] },
+    { id: "m3", storeName: "Costco", purchaseDate: "2026-12-01", items: [{ id: "wm1", name: "귤" }] },
+    { id: "m4", storeName: "Costco", purchaseDate: "2026-12-15", items: [{ id: "wm1", name: "귤" }] },
+    { id: "m5", storeName: "Costco", purchaseDate: "2026-12-30", items: [{ id: "wm1", name: "귤" }] }
+  ];
+  var janEval = evaluateItemAtDate(winterMandarin, { todayIso: "2027-01-12", dayOffset: 0, receipts: mandarinRcpts });
+  var aprEval = evaluateItemAtDate(winterMandarin, { todayIso: "2027-04-15", dayOffset: 0, receipts: mandarinRcpts });
+  assert(janEval.isRegular === true && janEval.habitEvidence.successes > 2.5,
+    "겨울 귤 1월 초 → 최근 재구매 비중 높아 자주 유지 (S=" + janEval.habitEvidence.successes.toFixed(2) + ", p=" + janEval.pRegular.toFixed(2) + ")");
+  assert(aprEval.isRegular === false && aprEval.habitEvidence.successes < 1.5,
+    "겨울 귤 4월 중순(3.5개월 후) → 72일 반감기 감쇠로 자연스럽게 가끔 전환 (S=" + aprEval.habitEvidence.successes.toFixed(2) + ", p=" + aprEval.pRegular.toFixed(2) + ")");
+
+  // 60일 간장은 2개월 전 재구매여도 반감기 360일 덕분에 찬성표 대부분(~0.89) 유지
+  var soy2x = { id: "s2", name: "양조간장", price: 6.50, lastStore: "Weee", lastPurchaseDate: "2026-10-20", cycleDays: 60 };
+  var soyRcpts = [
+    { id: "sr1", storeName: "Weee", purchaseDate: "2026-08-20", items: [{ id: "s2", name: "양조간장" }] },
+    { id: "sr2", storeName: "Weee", purchaseDate: "2026-10-20", items: [{ id: "s2", name: "양조간장" }] }
+  ];
+  var soyEval = evaluateItemAtDate(soy2x, { todayIso: "2026-12-19", dayOffset: 0, receipts: soyRcpts });
+  assert(soyEval.habitEvidence.halfLifeDays === 360 && soyEval.habitEvidence.successes > 0.85 && soyEval.isRegular === true,
+    "60일 간장 2개월 경과 시에도 360일 반감기로 재구매 증거 보존 (S=" + soyEval.habitEvidence.successes.toFixed(2) + ")");
 });
 
 // ============================================================
